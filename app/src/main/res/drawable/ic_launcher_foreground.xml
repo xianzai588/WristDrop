@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Slightly rotated sleek Xiaomi Smart Band 7 silhouette -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-14">
+
+        <!-- Soft floating shadow -->
+        <path
+            android:fillColor="#380B1A3A"
+            android:pathData="M43,31 C43,24.4 48.4,19 55,19 C61.6,19 67,24.4 67,31 L67,79 C67,85.6 61.6,91 55,91 C48.4,91 43,85.6 43,79 Z" />
+
+        <!-- Matte strap upper & lower tabs -->
+        <path android:pathData="M45,22 L63,22 L65,36 L43,36 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="43" android:startY="22" android:endX="65" android:endY="22" android:type="linear">
+                    <item android:color="#1E293B" android:offset="0.0" />
+                    <item android:color="#334155" android:offset="0.4" />
+                    <item android:color="#0F172A" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M43,72 L65,72 L63,86 L45,86 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="43" android:startY="72" android:endX="65" android:endY="72" android:type="linear">
+                    <item android:color="#1E293B" android:offset="0.0" />
+                    <item android:color="#334155" android:offset="0.4" />
+                    <item android:color="#0F172A" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Metallic outer pill bezel -->
+        <path android:pathData="M39,36 C39,27.7 45.7,21 54,21 C62.3,21 69,27.7 69,36 L69,72 C69,80.3 62.3,87 54,87 C45.7,87 39,80.3 39,72 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="39" android:startY="21" android:endX="69" android:endY="87" android:type="linear">
+                    <item android:color="#E2E8F0" android:offset="0.0" />
+                    <item android:color="#64748B" android:offset="0.45" />
+                    <item android:color="#1E293B" android:offset="0.85" />
+                    <item android:color="#94A3B8" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Obsidian curved glass OLED screen -->
+        <path android:pathData="M41.5,36.5 C41.5,29.6 47.1,24 54,24 C60.9,24 66.5,29.6 66.5,36.5 L66.5,71.5 C66.5,78.4 60.9,84 54,84 C47.1,84 41.5,78.4 41.5,71.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="41" android:startY="24" android:endX="67" android:endY="84" android:type="linear">
+                    <item android:color="#111C2D" android:offset="0.0" />
+                    <item android:color="#060B14" android:offset="0.55" />
+                    <item android:color="#0B1324" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Subtle screen track ring -->
+        <path
+            android:strokeColor="#2638BDF8"
+            android:strokeWidth="2.8"
+            android:fillColor="#00000000"
+            android:pathData="M54,48m-7.5,0a7.5,7.5 0,1 1,15 0a7.5,7.5 0,1 1,-15 0" />
+
+        <!-- Glowing cyan-blue vitality progress arc -->
+        <path
+            android:strokeWidth="2.8"
+            android:strokeLineCap="round"
+            android:fillColor="#00000000"
+            android:pathData="M54,40.5 A7.5,7.5 0 1,1 46.8,50.2">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:startX="47" android:startY="40" android:endX="61" android:endY="55" android:type="linear">
+                    <item android:color="#67E8F9" android:offset="0.0" />
+                    <item android:color="#38BDF8" android:offset="0.5" />
+                    <item android:color="#3B82F6" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Minimal clock/status indicator lines -->
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M48,62 L60,62 C60.8,62 61.5,62.7 61.5,63.5 C61.5,64.3 60.8,65 60,65 L48,65 C47.2,65 46.5,64.3 46.5,63.5 C46.5,62.7 47.2,62 48,62 Z" />
+        <path
+            android:fillColor="#38BDF8"
+            android:pathData="M50.5,68.5 L57.5,68.5 C58.2,68.5 58.8,69.1 58.8,69.8 C58.8,70.5 58.2,71.1 57.5,71.1 L50.5,71.1 C49.8,71.1 49.2,70.5 49.2,69.8 C49.2,69.1 49.8,68.5 50.5,68.5 Z" />
+
+        <!-- Subtle glossy screen highlight -->
+        <path
+            android:fillColor="#22FFFFFF"
+            android:pathData="M43.5,36 C43.5,31.2 47.4,26.8 52.8,26.2 L44.5,52 C43.8,48 43.5,42 43.5,36 Z" />
+    </group>
+</vector>
