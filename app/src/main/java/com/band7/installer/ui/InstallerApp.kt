@@ -6,28 +6,25 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddCircleOutline
-import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.AddBox
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Watch
-import androidx.compose.material.icons.rounded.AddCircle
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.AddBox
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -54,7 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -65,10 +62,11 @@ import com.band7.installer.ui.screens.BindScreen
 import com.band7.installer.ui.screens.InstallScreen
 import com.band7.installer.ui.screens.LogScreen
 import com.band7.installer.ui.screens.UninstallScreen
-import com.band7.installer.ui.theme.SuccessGreen
-import com.band7.installer.ui.theme.SuccessGreenSoft
-import com.band7.installer.ui.theme.SuccessGreenSoftDark
-import com.band7.installer.ui.theme.WarningAmber
+import com.band7.installer.ui.theme.MonoFontFamily
+import com.band7.installer.ui.theme.SignalOrange
+import com.band7.installer.ui.theme.SignalOrangeDark
+import com.band7.installer.ui.theme.StatusGreen
+import com.band7.installer.ui.theme.StatusGreenDark
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,7 +81,6 @@ fun InstallerApp(
     val importedEntries by viewModel.importedEntries.collectAsStateWithLifecycle()
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
 
-    // 0 = 绑定, 1 = 安装, 2 = 卸载
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
     var showLogSheet by remember { mutableStateOf(false) }
     var showZeppEmailDialog by remember { mutableStateOf(false) }
@@ -104,22 +101,23 @@ fun InstallerApp(
         }
     }
 
-    // Cloud loading dialog
     if (state.isCloudLoading) {
         AlertDialog(
             onDismissRequest = {},
-            title = { Text("正在查询已绑定手环") },
+            title = { Text("正在查询设备") },
             text = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                    Text("正在从 Zepp Life / 华米云端同步设备与密钥...")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("正在从云端同步设备与密钥...")
                 }
             },
             confirmButton = {}
         )
     }
 
-    // Cloud error dialog
     state.cloudError?.let { err ->
         AlertDialog(
             onDismissRequest = viewModel::clearCloudDialog,
@@ -131,31 +129,35 @@ fun InstallerApp(
                         viewModel.clearCloudDialog()
                         onPickLogFile()
                     }
-                ) { Text("导入小米运动健康日志") }
+                ) { Text("导入运动健康日志") }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::clearCloudDialog) { Text("知道了") }
+                TextButton(onClick = viewModel::clearCloudDialog) { Text("关闭") }
             }
         )
     }
 
-    // Cloud device picker (when account has multiple devices)
     if (state.cloudDevices.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = viewModel::clearCloudDialog,
-            title = { Text("选择要绑定的手环") },
+            title = { Text("选择设备") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.cloudDevices.forEach { dev ->
                         Surface(
                             onClick = { viewModel.onCloudDeviceBound(dev) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (dev.isBand7) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
-                                Text(dev.name, fontWeight = FontWeight.SemiBold)
-                                Text(dev.mac, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                Text(dev.name, fontWeight = FontWeight.Medium)
+                                Text(
+                                    dev.mac,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = MonoFontFamily,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -167,7 +169,6 @@ fun InstallerApp(
         )
     }
 
-    // Zepp Life Email Login Dialog
     if (showZeppEmailDialog) {
         AlertDialog(
             onDismissRequest = { showZeppEmailDialog = false },
@@ -175,14 +176,14 @@ fun InstallerApp(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "适用于在 Zepp Life 中使用邮箱 + 密码绑定的用户，本应用不会保存你的密码。",
+                        "仅适用于使用邮箱登录的 Zepp Life 账号，密码不会被保存。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = zeppEmail,
                         onValueChange = { zeppEmail = it },
-                        label = { Text("Zepp 邮箱") },
+                        label = { Text("邮箱") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -205,7 +206,7 @@ fun InstallerApp(
                         showZeppEmailDialog = false
                         viewModel.loginWithZeppEmail(e, p)
                     }
-                ) { Text("登录获取") }
+                ) { Text("登录") }
             },
             dismissButton = {
                 TextButton(onClick = { showZeppEmailDialog = false }) { Text("取消") }
@@ -216,7 +217,8 @@ fun InstallerApp(
     if (showLogSheet) {
         ModalBottomSheet(
             onDismissRequest = { showLogSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
         ) {
             Column(
                 modifier = Modifier
@@ -224,9 +226,8 @@ fun InstallerApp(
                     .fillMaxHeight(0.8f)
             ) {
                 Text(
-                    text = "诊断日志",
+                    text = "BLE 日志",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
                 LogScreen(
@@ -248,25 +249,28 @@ fun InstallerApp(
                 title = {
                     Text(
                         text = when (currentTab) {
-                            0 -> "小米手环 7"
-                            1 -> "安装软件"
-                            else -> "管理与卸载"
+                            0 -> "米环7工具箱"
+                            1 -> "安装"
+                            else -> "管理"
                         },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.headlineSmall
                     )
                 },
                 actions = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusDotPill(
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        ConnectionStatusLabel(
                             state = state.connectionState,
                             authMode = state.authMode,
                             onClick = { currentTab = 0 }
                         )
                         IconButton(onClick = { showLogSheet = true }) {
                             Icon(
-                                imageVector = Icons.Rounded.BugReport,
-                                contentDescription = "诊断日志",
+                                imageVector = Icons.Outlined.Terminal,
+                                contentDescription = "日志",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -277,53 +281,79 @@ fun InstallerApp(
         },
         bottomBar = {
             Column {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 0.dp
                 ) {
-                val itemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                )
-                NavigationBarItem(
-                    selected = currentTab == 0,
-                    onClick = { currentTab = 0 },
-                    icon = {
-                        Icon(
-                            if (currentTab == 0) Icons.Rounded.Watch else Icons.Outlined.Watch,
-                            contentDescription = "手环"
-                        )
-                    },
-                    label = { Text("手环", fontWeight = FontWeight.Medium) },
-                    colors = itemColors
-                )
-                NavigationBarItem(
-                    selected = currentTab == 1,
-                    onClick = { currentTab = 1 },
-                    icon = {
-                        Icon(
-                            if (currentTab == 1) Icons.Rounded.AddCircle else Icons.Outlined.AddCircleOutline,
-                            contentDescription = "安装"
-                        )
-                    },
-                    label = { Text("安装", fontWeight = FontWeight.Medium) },
-                    colors = itemColors
-                )
-                NavigationBarItem(
-                    selected = currentTab == 2,
-                    onClick = { currentTab = 2 },
-                    icon = {
-                        Icon(
-                            if (currentTab == 2) Icons.Rounded.Apps else Icons.Outlined.Apps,
-                            contentDescription = "管理"
-                        )
-                    },
-                    label = { Text("管理", fontWeight = FontWeight.Medium) },
-                    colors = itemColors
-                )
-            }
+                    val itemColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                        selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        indicatorColor = Color.Transparent
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 0,
+                        onClick = { currentTab = 0 },
+                        icon = {
+                            Icon(
+                                if (currentTab == 0) Icons.Rounded.Watch else Icons.Outlined.Watch,
+                                contentDescription = "手环",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                "手环",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (currentTab == 0) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        colors = itemColors
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 1,
+                        onClick = { currentTab = 1 },
+                        icon = {
+                            Icon(
+                                if (currentTab == 1) Icons.Rounded.AddBox else Icons.Outlined.AddBox,
+                                contentDescription = "安装",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                "安装",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (currentTab == 1) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        colors = itemColors
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == 2,
+                        onClick = { currentTab = 2 },
+                        icon = {
+                            Icon(
+                                if (currentTab == 2) Icons.Rounded.GridView else Icons.Outlined.GridView,
+                                contentDescription = "管理",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                "管理",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (currentTab == 2) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        colors = itemColors
+                    )
+                }
             }
         }
     ) { padding ->
@@ -377,61 +407,41 @@ fun InstallerApp(
 }
 
 @Composable
-private fun StatusDotPill(
+private fun ConnectionStatusLabel(
     state: ConnectionState,
     authMode: AuthMode,
     onClick: () -> Unit
 ) {
-    val dark = isSystemInDarkTheme()
-    val (bg, fg, label) = when (state) {
-        ConnectionState.READY -> Triple(
-            if (dark) SuccessGreenSoftDark else SuccessGreenSoft,
-            SuccessGreen,
-            if (authMode == AuthMode.AUTH_KEY) "独立连接" else "已连接"
-        )
-        ConnectionState.INSTALLING -> Triple(
-            MaterialTheme.colorScheme.primaryContainer,
-            MaterialTheme.colorScheme.primary,
-            "安装中"
-        )
+    val isDark = isSystemInDarkTheme()
+    val (dotColor, label) = when (state) {
+        ConnectionState.READY -> (if (isDark) StatusGreenDark else StatusGreen) to
+            if (authMode == AuthMode.AUTH_KEY) "独立" else "已连接"
+        ConnectionState.INSTALLING -> (if (isDark) SignalOrangeDark else SignalOrange) to "写入中"
         ConnectionState.AUTHENTICATING,
         ConnectionState.CONNECTING,
-        ConnectionState.NEGOTIATING -> Triple(
-            WarningAmber.copy(alpha = 0.14f),
-            WarningAmber,
-            "连接中"
-        )
-        ConnectionState.ERROR -> Triple(
-            MaterialTheme.colorScheme.errorContainer,
-            MaterialTheme.colorScheme.error,
-            "未连上"
-        )
-        ConnectionState.DISCONNECTED -> Triple(
-            MaterialTheme.colorScheme.surfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            "未连接"
-        )
+        ConnectionState.NEGOTIATING -> (if (isDark) SignalOrangeDark else SignalOrange) to "连接中"
+        ConnectionState.ERROR -> MaterialTheme.colorScheme.error to "失败"
+        ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f) to "未连接"
     }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(99.dp),
-        color = bg
+        color = Color.Transparent
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
-                    .background(fg, CircleShape)
+                    .size(6.dp)
+                    .background(dotColor, CircleShape)
             )
             Text(
                 text = label,
-                color = fg,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

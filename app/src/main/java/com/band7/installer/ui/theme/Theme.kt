@@ -8,132 +8,165 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.band7.installer.R
 
-// Cohesive HyperOS / Mi Fitness inspired minimalist palette:
-// airy light canvas, pure-white borderless cards, crisp cobalt blue primary, single Xiaomi orange accent.
-val BrandBlue = Color(0xFF2563EB)
-val BrandBlueDark = Color(0xFF60A5FA)
-val BrandBlueSoft = Color(0xFFEAF1FF)
-val BrandBlueSoftDark = Color(0xFF172744)
-
-val MiOrange = Color(0xFFFF6900)
-val MiOrangeSoft = Color(0xFFFFF1E6)
-val MiOrangeSoftDark = Color(0xFF3A2010)
-val TealAccent = Color(0xFF0EA5E9)
-val SuccessGreen = Color(0xFF10B981)
-val SuccessGreenSoft = Color(0xFFE6F8F1)
-val SuccessGreenSoftDark = Color(0xFF0F2D23)
-val WarningAmber = Color(0xFFD97706)
-val WarningAmberSoft = Color(0xFFFEF3E2)
-val ErrorRed = Color(0xFFEF4444)
-val ErrorRedSoft = Color(0xFFFEECEE)
-
-val LightCanvas = Color(0xFFF2F4F8)
-val LightCard = Color(0xFFFFFFFF)
-val LightBorder = Color(0xFFE7EBF2)
-val LightTextPrimary = Color(0xFF0F172A)
-val LightTextSecondary = Color(0xFF64748B)
-
-val DarkCanvas = Color(0xFF0B0E14)
-val DarkCard = Color(0xFF151B26)
-val DarkBorder = Color(0xFF222B3B)
-val DarkTextPrimary = Color(0xFFF1F5F9)
-val DarkTextSecondary = Color(0xFF94A3B8)
-
-private val Band7Typography = Typography(
-    headlineSmall = TextStyle(
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.4).sp
-    ),
-    titleLarge = TextStyle(
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.25).sp
-    ),
-    titleMedium = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.1).sp
-    ),
-    titleSmall = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        fontWeight = FontWeight.SemiBold
-    ),
-    bodyLarge = TextStyle(
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.Normal
-    ),
-    bodyMedium = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        fontWeight = FontWeight.Normal
-    ),
-    bodySmall = TextStyle(
-        fontSize = 12.5.sp,
-        lineHeight = 18.sp,
-        fontWeight = FontWeight.Normal
-    ),
-    labelMedium = TextStyle(
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.1.sp
-    ),
-    labelSmall = TextStyle(
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
-        fontWeight = FontWeight.Medium
-    )
+// Real bundled fonts (Inter v4.1 + JetBrains Mono, SIL OFL)
+val InterFontFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold),
+    Font(R.font.inter_bold, FontWeight.Bold)
 )
 
+val MonoFontFamily = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Medium)
+)
+
+// Quiet industrial palette: warm neutral paper/graphite surfaces, charcoal ink,
+// single restrained Xiaomi signal orange accent. Zero generic SaaS blue.
+val SignalOrange = Color(0xFFF25C05)
+val SignalOrangeDark = Color(0xFFFF6A1A)
+val SignalOrangeSoft = Color(0xFFFFF2EA)
+val SignalOrangeSoftDark = Color(0xFF2E1A0E)
+
+val StatusGreen = Color(0xFF16A34A)
+val StatusGreenDark = Color(0xFF4ADE80)
+val StatusGreenSoft = Color(0xFFECFDF3)
+val StatusGreenSoftDark = Color(0xFF12261B)
+
+val WarningAmber = Color(0xFFB45309)
+val WarningAmberDark = Color(0xFFFBBF24)
+val ErrorRed = Color(0xFFDC2626)
+val ErrorRedDark = Color(0xFFF87171)
+val ErrorRedSoft = Color(0xFFFEF2F2)
+val ErrorRedSoftDark = Color(0xFF2E1517)
+
+// Back-compat aliases referenced by existing screens
+val BrandBlue = SignalOrange
+val MiOrange = SignalOrange
+val MiOrangeSoft = SignalOrangeSoft
+val MiOrangeSoftDark = SignalOrangeSoftDark
+val SuccessGreen = StatusGreen
+val SuccessGreenSoft = StatusGreenSoft
+val SuccessGreenSoftDark = StatusGreenSoftDark
+
 private val LightColors = lightColorScheme(
-    primary = BrandBlue,
-    onPrimary = Color.White,
-    primaryContainer = BrandBlueSoft,
-    onPrimaryContainer = Color(0xFF003A8C),
-    secondary = TealAccent,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE6F8F7),
-    onSecondaryContainer = Color(0xFF004744),
-    background = LightCanvas,
-    onBackground = LightTextPrimary,
-    surface = LightCard,
-    onSurface = LightTextPrimary,
-    surfaceVariant = Color(0xFFEDF1F7),
-    onSurfaceVariant = LightTextSecondary,
-    outlineVariant = LightBorder,
+    primary = Color(0xFF18181B),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFEBEBEF),
+    onPrimaryContainer = Color(0xFF18181B),
+    secondary = SignalOrange,
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = SignalOrangeSoft,
+    onSecondaryContainer = Color(0xFF9A3412),
+    background = Color(0xFFF5F5F7),
+    onBackground = Color(0xFF141414),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF141414),
+    surfaceVariant = Color(0xFFEEEEF1),
+    onSurfaceVariant = Color(0xFF6E6E73),
+    outline = Color(0xFFD4D4D8),
+    outlineVariant = Color(0xFFE6E6EA),
     error = ErrorRed,
+    onError = Color(0xFFFFFFFF),
     errorContainer = ErrorRedSoft,
     onErrorContainer = Color(0xFF991B1B)
 )
 
 private val DarkColors = darkColorScheme(
-    primary = BrandBlueDark,
-    onPrimary = Color(0xFF00214D),
-    primaryContainer = BrandBlueSoftDark,
-    onPrimaryContainer = Color(0xFFCCE2FF),
-    secondary = Color(0xFF2DD4BF),
-    onSecondary = Color(0xFF003733),
-    secondaryContainer = Color(0xFF123836),
-    onSecondaryContainer = Color(0xFFCCFBF1),
-    background = DarkCanvas,
-    onBackground = DarkTextPrimary,
-    surface = DarkCard,
-    onSurface = DarkTextPrimary,
-    surfaceVariant = Color(0xFF1E2633),
-    onSurfaceVariant = DarkTextSecondary,
-    outlineVariant = DarkBorder,
-    error = Color(0xFFF87171),
-    errorContainer = Color(0xFF3F1D21),
+    primary = Color(0xFFF4F4F5),
+    onPrimary = Color(0xFF111113),
+    primaryContainer = Color(0xFF262629),
+    onPrimaryContainer = Color(0xFFF4F4F5),
+    secondary = SignalOrangeDark,
+    onSecondary = Color(0xFF1A0900),
+    secondaryContainer = SignalOrangeSoftDark,
+    onSecondaryContainer = Color(0xFFFDBA74),
+    background = Color(0xFF0C0C0D),
+    onBackground = Color(0xFFF4F4F5),
+    surface = Color(0xFF171719),
+    onSurface = Color(0xFFF4F4F5),
+    surfaceVariant = Color(0xFF232326),
+    onSurfaceVariant = Color(0xFF98989F),
+    outline = Color(0xFF3F3F46),
+    outlineVariant = Color(0xFF27272A),
+    error = ErrorRedDark,
+    onError = Color(0xFF1C0A0A),
+    errorContainer = ErrorRedSoftDark,
     onErrorContainer = Color(0xFFFECACA)
+)
+
+private val AppTypography = Typography(
+    headlineSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.5).sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 19.sp,
+        lineHeight = 25.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.35).sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 15.5.sp,
+        lineHeight = 21.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.15).sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.1).sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.Normal
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Normal
+    ),
+    bodySmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Normal
+    ),
+    labelLarge = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Medium
+    ),
+    labelMedium = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium
+    ),
+    labelSmall = TextStyle(
+        fontFamily = InterFontFamily,
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.1.sp
+    )
 )
 
 @Composable
@@ -143,7 +176,7 @@ fun Band7InstallerTheme(
 ) {
     MaterialTheme(
         colorScheme = if (darkTheme) DarkColors else LightColors,
-        typography = Band7Typography,
+        typography = AppTypography,
         content = content
     )
 }

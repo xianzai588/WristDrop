@@ -42,6 +42,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.band7.installer.model.LogEntry
 import com.band7.installer.model.LogLevel
+import com.band7.installer.ui.theme.MonoFontFamily
+import com.band7.installer.ui.theme.SignalOrange
+import com.band7.installer.ui.theme.SignalOrangeDark
+import com.band7.installer.ui.theme.StatusGreen
+import com.band7.installer.ui.theme.StatusGreenDark
 import com.band7.installer.ui.theme.WarningAmber
 
 @Composable
@@ -125,29 +130,29 @@ fun LogScreen(
                         val tagColor = when (entry.level) {
                             LogLevel.ERROR -> MaterialTheme.colorScheme.error
                             LogLevel.WARN -> WarningAmber
-                            LogLevel.TX -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
-                            LogLevel.RX -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
-                            LogLevel.INFO -> MaterialTheme.colorScheme.primary
+                            LogLevel.TX -> if (isDark) SignalOrangeDark else SignalOrange
+                            LogLevel.RX -> if (isDark) StatusGreenDark else StatusGreen
+                            LogLevel.INFO -> MaterialTheme.colorScheme.onSurface
                         }
                         Row(modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = entry.timestamp.substringBeforeLast('.'),
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = MonoFontFamily,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = entry.tag,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = MonoFontFamily,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.Medium,
                                 color = tagColor
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = entry.message,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = MonoFontFamily,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )

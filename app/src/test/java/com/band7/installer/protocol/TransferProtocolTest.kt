@@ -71,4 +71,18 @@ class TransferProtocolTest {
             probe
         )
     }
+
+    @Test
+    fun `responseTimeoutMs scales for verify and finalize stages`() {
+        val smallSize = 256 * 1024
+        val bigSize = 0x0055F700 // 5,633,792 bytes (~5.37 MB)
+        val hugeSize = 32 * 1024 * 1024
+
+        assertEquals(20_000L, TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.TRANSFER, bigSize))
+        assertTrue(TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.VERIFY_D5, smallSize) >= 30_000L)
+        assertTrue(TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.FINALIZE_D6, smallSize) >= 60_000L)
+        assertTrue(TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.FINALIZE_D6, bigSize) >= 120_000L)
+        assertEquals(90_000L, TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.VERIFY_D5, hugeSize))
+        assertEquals(180_000L, TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.FINALIZE_D6, hugeSize))
+    }
 }

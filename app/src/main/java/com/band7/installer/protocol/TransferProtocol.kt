@@ -20,6 +20,26 @@ object TransferProtocol {
         data class Unknown(val rawHex: String) : ControlEvent()
     }
 
+    enum class TransferStage(val label: String) {
+        TRANSFER("传输"),
+        VERIFY_D5("校验 (0xD5)"),
+        FINALIZE_D6("提交安装 (0xD6)")
+    }
+
+    /**
+     * Computes the per-stage notification timeout (ms) on characteristic 1531.
+     * Large packages need substantially more time during CRC verification (0xD5)
+     * and flash unpack/install (0xD6) on the band.
+     */
+    fun responseTimeoutMs(stage: TransferStage, totalSizeBytes: Int): Long {
+        val sizeMb = totalSizeBytes.coerceAtLeast(0).toDouble() / (1024.0 * 1024.0)
+        return when (stage) {
+            TransferStage.TRANSFER -> 20_000L
+            TransferStage.VERIFY_D5 -> (30_000L + (sizeMb * 5_000.0).toLong()).coerceIn(30_000L, 90_000L)
+            TransferStage.FINALIZE_D6 -> (60_000L + (sizeMb * 12_000.0).toLong()).coerceIn(60_000L, 180_000L)
+        }
+    }
+
     fun buildRequestParameters(): ByteArray = byteArrayOf(HuamiConstants.CMD_REQUEST_PARAMETERS)
 
     fun buildPrepareD1(): ByteArray = byteArrayOf(HuamiConstants.CMD_PREPARE_D1)

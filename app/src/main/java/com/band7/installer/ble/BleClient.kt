@@ -590,6 +590,7 @@ class BleClient(
             var transferStartMs = 0L
             var lastProgressMs = 0L
             var sentBytes = 0
+            var transferStage = TransferProtocol.TransferStage.TRANSFER
 
             // Step 1: Request parameters (0xD0)
             onLog(LogLevel.TX, "1531", "D0 (请求传输参数)")
@@ -600,8 +601,13 @@ class BleClient(
                     error("用户已取消安装")
                 }
 
-                val rawResp = withTimeoutOrNull(20_000) { channel.receive() }
-                    ?: error("等待手环响应超时，请确保手环靠近手机且未息屏断开")
+                val timeoutMs = TransferProtocol.responseTimeoutMs(transferStage, totalSize)
+                val rawResp = withTimeoutOrNull(timeoutMs) { channel.receive() }
+                    ?: if (transferStage == TransferProtocol.TransferStage.TRANSFER) {
+                        error("等待手环响应超时，请确保手环靠近手机且未息屏断开")
+                    } else {
+                        error("等待手环${transferStage.label}超时（已等待 ${timeoutMs / 1000} 秒），请先查看手环是否已完成安装")
+                    }
 
                 when (val evt = TransferProtocol.parseControlNotification(rawResp)) {
                     is TransferProtocol.ControlEvent.ParametersReady -> {
@@ -649,6 +655,7 @@ class BleClient(
                         val speed = offset / elapsedSec
 
                         if (offset >= totalSize) {
+                            transferStage = TransferProtocol.TransferStage.VERIFY_D5
                             onProgress(totalSize, totalSize, speed, "数据传输完成，正在校验 (0xD5)...")
                             onLog(LogLevel.TX, "1531", "D5 (传输完成)")
                             writeCharacteristic(charFwControl!!, TransferProtocol.buildCompleteTransfer(), withResponse = true)
@@ -662,8 +669,16 @@ class BleClient(
                     }
 
                     TransferProtocol.ControlEvent.TransferCompleteAck -> {
-                        onProgress(totalSize, totalSize, 0f, "正在提交安装 (0xD6)...")
-                        onLog(LogLevel.TX, "1531", "D6 (确认安装)")
+                        transferStage = TransferProtocol.TransferStage.FINALIZE_D6
+                        val finalizeWaitSec =
+                            TransferProtocol.responseTimeoutMs(transferStage, totalSize) / 1000
+                        val finalizeStageText = if (totalSize >= 1024 * 1024) {
+                            "正在提交安装 (0xD6)，大包解压写入可能需要 1 分钟左右..."
+                        } else {
+                            "正在提交安装 (0xD6)..."
+                        }
+                        onProgress(totalSize, totalSize, 0f, finalizeStageText)
+                        onLog(LogLevel.TX, "1531", "D6 (确认安装，超时上限 ${finalizeWaitSec}s)")
                         writeCharacteristic(charFwControl!!, TransferProtocol.buildFinalize(), withResponse = true)
                     }
 
@@ -695,6 +710,7 @@ class BleClient(
                         onLog(LogLevel.WARN, "INST", "收到 10 D2 03，独立模式下自动重新认证...")
                         onProgress(0, totalSize, 0f, "连接已断开，正在自动恢复...")
                         performAuthInternal()
+                        transferStage = TransferProtocol.TransferStage.TRANSFER
                         onStateChanged(ConnectionState.INSTALLING, "已恢复连接，继续安装...")
                         writeCharacteristic(charFwControl!!, TransferProtocol.buildRequestParameters(), withResponse = true)
                     }
