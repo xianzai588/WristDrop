@@ -1,6 +1,7 @@
 package com.band7.installer.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -15,93 +16,94 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Clean HyperOS-style drawn Xiaomi Smart Band 7 capsule illustration.
+ * Minimalist geometric Xiaomi Smart Band 7 illustration matching the app's flat-clean visual system.
  */
 @Composable
 fun Band7CapsuleIcon(
     connected: Boolean,
     batteryPercent: Int? = null,
     modifier: Modifier = Modifier,
-    size: Dp = 74.dp
+    size: Dp = 96.dp
 ) {
-    val accentStart = if (connected) Color(0xFF22D3EE) else Color(0xFF94A3B8)
-    val accentEnd = if (connected) Color(0xFF2563EB) else Color(0xFF64748B)
-    val ringSweep = ((batteryPercent ?: 75).coerceIn(5, 100) / 100f) * 300f
+    val isDark = isSystemInDarkTheme()
+    // Keep the signature cobalt + Xiaomi orange brand mark alive even before connecting;
+    // when connected, brighten the halo and animate full contrast.
+    val haloColor = when {
+        connected && isDark -> Color(0xFF172E54)
+        connected -> Color(0xFFE6F0FF)
+        isDark -> Color(0xFF19243A)
+        else -> Color(0xFFEDF3FF)
+    }
+    val strapColor = when {
+        connected && isDark -> Color(0xFF233A63)
+        connected -> Color(0xFFCBD9F8)
+        isDark -> Color(0xFF22304A)
+        else -> Color(0xFFD9E4FA)
+    }
+    val bodyTop = if (connected) Color(0xFF2E74FF) else Color(0xFF4B84F5)
+    val bodyBottom = if (connected) Color(0xFF1D4ED8) else Color(0xFF2B62DB)
+    val ringColor = if (connected) Color.White else Color.White.copy(alpha = 0.88f)
+    val accentDot = Color(0xFFFF6900)
+    val ringSweep = ((batteryPercent ?: 75).coerceIn(8, 100) / 100f) * 280f
 
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val strapW = w * 0.34f
+
+        // Soft circular backdrop halo for crisp visual grounding
+        drawCircle(
+            color = haloColor,
+            radius = w * 0.48f,
+            center = Offset(w / 2f, h / 2f)
+        )
+
+        // Clean integrated strap tabs (minimal flat geometry)
+        val strapW = w * 0.30f
         val strapX = (w - strapW) / 2f
-
-        // Upper and lower straps
         drawRoundRect(
-            color = Color(0xFF334155),
-            topLeft = Offset(strapX, h * 0.02f),
-            size = Size(strapW, h * 0.24f),
-            cornerRadius = CornerRadius(strapW * 0.2f, strapW * 0.2f)
+            color = strapColor,
+            topLeft = Offset(strapX, h * 0.09f),
+            size = Size(strapW, h * 0.22f),
+            cornerRadius = CornerRadius(strapW * 0.34f, strapW * 0.34f)
         )
         drawRoundRect(
-            color = Color(0xFF1E293B),
-            topLeft = Offset(strapX, h * 0.74f),
-            size = Size(strapW, h * 0.24f),
-            cornerRadius = CornerRadius(strapW * 0.2f, strapW * 0.2f)
+            color = strapColor,
+            topLeft = Offset(strapX, h * 0.69f),
+            size = Size(strapW, h * 0.22f),
+            cornerRadius = CornerRadius(strapW * 0.34f, strapW * 0.34f)
         )
 
-        // Metallic pill bezel
-        val bodyW = w * 0.50f
-        val bodyH = h * 0.74f
+        // Iconic wide-pill Band 7 body (crisp upright cobalt / cool slate)
+        val bodyW = w * 0.44f
+        val bodyH = h * 0.64f
         val bodyX = (w - bodyW) / 2f
         val bodyY = (h - bodyH) / 2f
         drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF94A3B8), Color(0xFF334155), Color(0xFF475569)),
-                start = Offset(bodyX, bodyY),
-                end = Offset(bodyX + bodyW, bodyY + bodyH)
-            ),
+            brush = Brush.verticalGradient(colors = listOf(bodyTop, bodyBottom)),
             topLeft = Offset(bodyX, bodyY),
             size = Size(bodyW, bodyH),
-            cornerRadius = CornerRadius(bodyW * 0.46f, bodyW * 0.46f)
+            cornerRadius = CornerRadius(bodyW * 0.48f, bodyW * 0.48f)
         )
 
-        // Obsidian OLED glass
-        val pad = w * 0.04f
-        val scrX = bodyX + pad
-        val scrY = bodyY + pad
-        val scrW = bodyW - pad * 2
-        val scrH = bodyH - pad * 2
-        drawRoundRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color(0xFF111C2D), Color(0xFF050A14))
-            ),
-            topLeft = Offset(scrX, scrY),
-            size = Size(scrW, scrH),
-            cornerRadius = CornerRadius(scrW * 0.44f, scrW * 0.44f)
-        )
-
-        // Ring track
-        val ringDiameter = scrW * 0.62f
+        // Clean minimal screen ring (battery / connection indicator)
+        val ringDiameter = bodyW * 0.56f
         val ringTopLeft = Offset(
-            scrX + (scrW - ringDiameter) / 2f,
-            scrY + scrH * 0.20f
+            bodyX + (bodyW - ringDiameter) / 2f,
+            bodyY + bodyH * 0.18f
         )
-        val stroke = Stroke(width = w * 0.045f, cap = StrokeCap.Round)
+        val stroke = Stroke(width = w * 0.042f, cap = StrokeCap.Round)
         drawArc(
-            color = Color(0x2838BDF8),
-            startAngle = -240f,
-            sweepAngle = 300f,
+            color = ringColor.copy(alpha = if (connected) 0.26f else 0.35f),
+            startAngle = -230f,
+            sweepAngle = 280f,
             useCenter = false,
             topLeft = ringTopLeft,
             size = Size(ringDiameter, ringDiameter),
             style = stroke
         )
         drawArc(
-            brush = Brush.linearGradient(
-                colors = listOf(accentStart, accentEnd),
-                start = ringTopLeft,
-                end = Offset(ringTopLeft.x + ringDiameter, ringTopLeft.y + ringDiameter)
-            ),
-            startAngle = -240f,
+            color = ringColor,
+            startAngle = -230f,
             sweepAngle = ringSweep,
             useCenter = false,
             topLeft = ringTopLeft,
@@ -109,18 +111,23 @@ fun Band7CapsuleIcon(
             style = stroke
         )
 
-        // Minimal digital clock bars
-        drawRoundRect(
-            color = Color(0xFFF1F5F9),
-            topLeft = Offset(scrX + scrW * 0.24f, scrY + scrH * 0.64f),
-            size = Size(scrW * 0.52f, scrH * 0.07f),
-            cornerRadius = CornerRadius(8f, 8f)
+        // Single crisp Xiaomi orange status dot + clean white pill bars
+        drawCircle(
+            color = accentDot,
+            radius = w * 0.032f,
+            center = Offset(ringTopLeft.x + ringDiameter / 2f, ringTopLeft.y + ringDiameter / 2f)
         )
         drawRoundRect(
-            color = if (connected) Color(0xFF38BDF8) else Color(0xFF64748B),
-            topLeft = Offset(scrX + scrW * 0.32f, scrY + scrH * 0.76f),
-            size = Size(scrW * 0.36f, scrH * 0.055f),
-            cornerRadius = CornerRadius(8f, 8f)
+            color = if (connected) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.82f),
+            topLeft = Offset(bodyX + bodyW * 0.27f, bodyY + bodyH * 0.63f),
+            size = Size(bodyW * 0.46f, bodyH * 0.068f),
+            cornerRadius = CornerRadius(20f, 20f)
+        )
+        drawRoundRect(
+            color = if (connected) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.48f),
+            topLeft = Offset(bodyX + bodyW * 0.35f, bodyY + bodyH * 0.74f),
+            size = Size(bodyW * 0.30f, bodyH * 0.048f),
+            cornerRadius = CornerRadius(20f, 20f)
         )
     }
 }

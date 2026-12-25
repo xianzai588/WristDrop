@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -112,6 +113,7 @@ fun LogScreen(
                     )
                 }
             } else {
+                val isDark = isSystemInDarkTheme()
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -123,8 +125,8 @@ fun LogScreen(
                         val tagColor = when (entry.level) {
                             LogLevel.ERROR -> MaterialTheme.colorScheme.error
                             LogLevel.WARN -> WarningAmber
-                            LogLevel.TX -> Color(0xFF0284C7)
-                            LogLevel.RX -> Color(0xFF0F766E)
+                            LogLevel.TX -> if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+                            LogLevel.RX -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E)
                             LogLevel.INFO -> MaterialTheme.colorScheme.primary
                         }
                         Row(modifier = Modifier.fillMaxWidth()) {

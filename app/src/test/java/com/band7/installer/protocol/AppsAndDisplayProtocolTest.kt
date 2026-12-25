@@ -119,13 +119,39 @@ class AppsAndDisplayProtocolTest {
         )
         assertEquals(InstalledType.APP, inferred.first { it.appIdHex == "0000973D" }.type)
         assertEquals(InstalledType.WATCHFACE, inferred.first { it.appIdHex == "09E6F151" }.type)
+
+        // Manual user tagging works in coexist mode without 0x0023 / 0x0026
+        val userTagged = Band7SystemApps.mergeAppLists(
+            fromAppsService = listOf(
+                InstalledApp(appIdHex = "0000AAAA", appIdInt = 0xAAAA, fromAppsService = true),
+                InstalledApp(appIdHex = "0000BBBB", appIdInt = 0xBBBB, fromAppsService = true)
+            ),
+            fromDisplayItems = emptyList(),
+            localMeta = mapOf(
+                "0000AAAA" to Band7SystemApps.LocalAppMeta(name = "", kindLabel = "表盘"),
+                "0000BBBB" to Band7SystemApps.LocalAppMeta(name = "第三方小爱", kindLabel = "小程序")
+            ),
+            watchfaceIds = emptySet(),
+            watchfaceQuerySucceeded = false,
+            displayItemsQuerySucceeded = false
+        )
+        val taggedWf = userTagged.first { it.appIdHex == "0000AAAA" }
+        assertEquals(InstalledType.WATCHFACE, taggedWf.type)
+        assertNull(taggedWf.customNote)
+        val taggedApp = userTagged.first { it.appIdHex == "0000BBBB" }
+        assertEquals(InstalledType.APP, taggedApp.type)
+        assertEquals("第三方小爱", taggedApp.customNote)
     }
 
     @Test
     fun `maps numeric Huami Band 7 deviceSource codes to readable names`() {
-        assertEquals("小米手环 7（标准版）", com.band7.installer.data.HuamiCloudClient.humanDeviceName("260", ""))
-        assertEquals("小米手环 7 NFC 版", com.band7.installer.data.HuamiCloudClient.humanDeviceName("261", ""))
-        assertEquals("小米手环 7（标准版）", com.band7.installer.data.HuamiCloudClient.humanDeviceName("", "260"))
+        assertEquals("小米手环 7 NFC 版", com.band7.installer.data.HuamiCloudClient.humanDeviceName("260", ""))
+        assertEquals("小米手环 7 NFC 版（海外）", com.band7.installer.data.HuamiCloudClient.humanDeviceName("261", ""))
+        assertEquals("小米手环 7（标准版）", com.band7.installer.data.HuamiCloudClient.humanDeviceName("262", ""))
+        assertEquals("小米手环 7（海外标准版）", com.band7.installer.data.HuamiCloudClient.humanDeviceName("263", ""))
+        assertEquals("小米手环 7 NFC 版", com.band7.installer.data.HuamiCloudClient.humanDeviceName("", "260"))
+        assertEquals("小米手环 7 NFC 版", com.band7.installer.data.HuamiCloudClient.humanDeviceName("M2130B1", ""))
+        assertEquals("小米手环 7（标准版）", com.band7.installer.data.HuamiCloudClient.humanDeviceName("M2129B1", ""))
     }
 
     @Test

@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +70,7 @@ import com.band7.installer.protocol.InstalledType
 import com.band7.installer.protocol.ZeppOsAppsProtocol
 import com.band7.installer.ui.theme.SuccessGreen
 import com.band7.installer.ui.theme.SuccessGreenSoft
+import com.band7.installer.ui.theme.SuccessGreenSoftDark
 import com.band7.installer.ui.theme.WarningAmber
 import java.io.File
 import java.text.SimpleDateFormat
@@ -83,7 +85,7 @@ fun UninstallScreen(
     onRefreshApps: () -> Unit,
     onUninstallApp: (appIdInt: Int, appIdHex: String) -> Unit,
     onActivateWatchface: (idInt: Int, idHex: String, label: String) -> Unit,
-    onSaveNote: (appIdHex: String, note: String, description: String?) -> Unit,
+    onSaveNote: (appIdHex: String, note: String, description: String?, kindLabel: String?) -> Unit,
     onDeleteLocalRecord: (String) -> Unit
 ) {
     val dateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
@@ -101,6 +103,7 @@ fun UninstallScreen(
     var noteEditingApp by remember { mutableStateOf<InstalledApp?>(null) }
     var noteBuffer by remember { mutableStateOf("") }
     var descBuffer by remember { mutableStateOf("") }
+    var kindBuffer by remember { mutableStateOf<String?>(null) }
 
     val isReady = state.connectionState == ConnectionState.READY
 
@@ -142,7 +145,7 @@ fun UninstallScreen(
                                 app.isBuiltInWatchface -> "官方内置表盘（不可卸载）"
                                 app.type == InstalledType.WATCHFACE -> "第三方表盘"
                                 app.type == InstalledType.APP -> "第三方小程序"
-                                else -> "待确认类型（需完整认证区分表盘/小程序）"
+                                else -> "未标注类型 · 点「编辑标注」归类"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
@@ -168,10 +171,15 @@ fun UninstallScreen(
                     onClick = {
                         noteBuffer = app.customNote ?: ""
                         descBuffer = app.description ?: ""
+                        kindBuffer = when (app.type) {
+                            InstalledType.WATCHFACE -> "表盘"
+                            InstalledType.APP -> "小程序"
+                            else -> app.kindLabel?.takeIf { it == "表盘" || it == "小程序" }
+                        }
                         detailApp = null
                         noteEditingApp = app
                     }
-                ) { Text("编辑备注") }
+                ) { Text("编辑标注") }
             },
             dismissButton = {
                 TextButton(onClick = { detailApp = null }) { Text("关闭") }
@@ -245,20 +253,37 @@ fun UninstallScreen(
     noteEditingApp?.let { app ->
         AlertDialog(
             onDismissRequest = { noteEditingApp = null },
-            title = { Text("编辑名称与描述") },
+            title = { Text("标注类型与备注") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "这是你手环里已安装的项目（ID 0x${app.appIdHex}），选择类型后会自动归类到对应标签页：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = kindBuffer == "小程序",
+                            onClick = { kindBuffer = "小程序" },
+                            label = { Text("小程序") }
+                        )
+                        FilterChip(
+                            selected = kindBuffer == "表盘",
+                            onClick = { kindBuffer = "表盘" },
+                            label = { Text("表盘") }
+                        )
+                    }
                     OutlinedTextField(
                         value = noteBuffer,
                         onValueChange = { noteBuffer = it },
-                        label = { Text("名称") },
+                        label = { Text("名称（如：第三方小爱、某款表盘）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = descBuffer,
                         onValueChange = { descBuffer = it },
-                        label = { Text("描述（可选）") },
+                        label = { Text("型号或备注（可选）") },
                         minLines = 2,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
@@ -268,7 +293,7 @@ fun UninstallScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onSaveNote(app.appIdHex, noteBuffer, descBuffer)
+                        onSaveNote(app.appIdHex, noteBuffer, descBuffer, kindBuffer)
                         noteEditingApp = null
                     }
                 ) { Text("保存") }
@@ -298,7 +323,7 @@ fun UninstallScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "连接小米手环 7 后会自动区分「小程序」与「表盘」",
+                        "连接小米手环 7 后可查看并管理已安装的小程序与表盘",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.weight(1f)
@@ -309,9 +334,9 @@ fun UninstallScreen(
         }
 
         Card(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(26.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -319,24 +344,42 @@ fun UninstallScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                        FilterChip(
-                            selected = sectionTab == 0,
-                            onClick = { sectionTab = 0 },
-                            label = {
-                                val cnt = appItems.size
-                                Text("小程序${if (cnt > 0) " ($cnt)" else ""}")
+                    // Clean iOS / HyperOS segmented pill control
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(modifier = Modifier.padding(4.dp)) {
+                            listOf(
+                                0 to "小程序${if (appItems.isNotEmpty()) " ${appItems.size}" else ""}",
+                                1 to "表盘${if (watchfaceItems.isNotEmpty()) " ${watchfaceItems.size}" else ""}"
+                            ).forEach { (idx, label) ->
+                                val selected = sectionTab == idx
+                                Surface(
+                                    onClick = { sectionTab = idx },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.surface else androidx.compose.ui.graphics.Color.Transparent,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
-                        )
-                        FilterChip(
-                            selected = sectionTab == 1,
-                            onClick = { sectionTab = 1 },
-                            label = {
-                                val cnt = watchfaceItems.size
-                                Text("表盘${if (cnt > 0) " ($cnt)" else ""}")
-                            }
-                        )
+                        }
                     }
+                    Spacer(modifier = Modifier.width(6.dp))
                     IconButton(onClick = onRefreshApps, enabled = isReady && !state.isLoadingApps) {
                         if (state.isLoadingApps) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -355,7 +398,7 @@ fun UninstallScreen(
                 }
                 if (hasUnnamed) {
                     Text(
-                        text = "提示：手环蓝牙协议只返回旧软件的 ID 和版本，不会返回原名；通过本软件安装的会自动保存名称、描述和图标。",
+                        text = "提示：通过本软件安装的会自动记录名称、类型和图标；更早装的旧软件手环只返回 ID，点右侧编辑图标即可自己标注是「小程序」还是「表盘」并备注名称。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -363,17 +406,56 @@ fun UninstallScreen(
 
                 val currentList = if (sectionTab == 0) appItems else watchfaceItems
                 if (currentList.isEmpty() && extraLocalRecords.isEmpty()) {
-                    Text(
-                        text = when {
-                            state.isLoadingApps -> "正在读取并区分小程序与表盘..."
-                            !isReady -> "连接手环后会自动读取这里的内容。"
-                            sectionTab == 1 -> "暂未检测到表盘（使用 AuthKey 完整认证模式可精确读取全部表盘）"
-                            else -> "暂未检测到第三方小程序"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.size(56.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (sectionTab == 1) Icons.Rounded.Watch else Icons.Rounded.Apps,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                        Text(
+                            text = when {
+                                state.isLoadingApps -> "正在读取手环内容..."
+                                !isReady -> "尚未连接小米手环 7"
+                                sectionTab == 1 -> "暂无已标注的表盘"
+                                else -> "暂无第三方小程序"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = when {
+                                state.isLoadingApps -> "请保持手机靠近手环，稍等片刻"
+                                !isReady -> "连接后可查看、标注并一键卸载已安装的内容"
+                                sectionTab == 1 -> "旧表盘会先出现在「小程序」列表，点右侧编辑图标即可归类"
+                                else -> "通过「安装」页安装的小程序会自动显示在这里"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        if (!isReady && !state.isLoadingApps) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Button(
+                                onClick = onGoToBindTab,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("去连接手环", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
                 } else {
                     currentList.forEachIndexed { idx, item ->
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -387,7 +469,11 @@ fun UninstallScreen(
                             else -> "小程序"
                         }
                         val protectDelete = item.isCurrentWatchface || item.isBuiltInWatchface
-                        val descLine = item.description ?: "ID 0x${item.appIdHex}${item.version?.let { " · v$it" } ?: ""} · 点此查看详情/备注"
+                        val descLine = item.description ?: if (item.type == InstalledType.UNKNOWN) {
+                            "旧安装项 · ID 0x${item.appIdHex}${item.version?.let { " · v$it" } ?: ""} · 点编辑可标注类型和名称"
+                        } else {
+                            "ID 0x${item.appIdHex}${item.version?.let { " · v$it" } ?: ""} · 点此查看详情或修改备注"
+                        }
 
                         InventoryRowItem(
                             title = title,
@@ -403,6 +489,11 @@ fun UninstallScreen(
                             onEdit = {
                                 noteBuffer = item.customNote ?: ""
                                 descBuffer = item.description ?: ""
+                                kindBuffer = when (item.type) {
+                                    InstalledType.WATCHFACE -> "表盘"
+                                    InstalledType.APP -> "小程序"
+                                    else -> item.kindLabel?.takeIf { it == "表盘" || it == "小程序" }
+                                }
                                 noteEditingApp = item
                             },
                             onActivate = { onActivateWatchface(item.appIdInt, item.appIdHex, title) },
@@ -436,9 +527,9 @@ fun UninstallScreen(
 
         if (systemItems.isNotEmpty()) {
             Card(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -464,9 +555,9 @@ fun UninstallScreen(
         }
 
         Card(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -562,6 +653,7 @@ private fun InventoryRowItem(
     onActivate: () -> Unit,
     onUninstall: () -> Unit
 ) {
+    val isDark = isSystemInDarkTheme()
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -578,7 +670,7 @@ private fun InventoryRowItem(
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = when {
-                            badgeIsActive -> SuccessGreenSoft
+                            badgeIsActive -> if (isDark) SuccessGreenSoftDark else SuccessGreenSoft
                             badgeIsWarning -> WarningAmber.copy(alpha = 0.16f)
                             else -> MaterialTheme.colorScheme.primaryContainer
                         }
@@ -604,6 +696,11 @@ private fun InventoryRowItem(
         }
         if (canActivate || canUninstall) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 58.dp)) {
+                if (badgeIsWarning) {
+                    OutlinedButton(onClick = onEdit, shape = RoundedCornerShape(10.dp)) {
+                        Text("标注类型", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 if (canActivate) {
                     OutlinedButton(onClick = onActivate, shape = RoundedCornerShape(10.dp)) {
                         Text("设为当前表盘", style = MaterialTheme.typography.labelMedium)

@@ -13,22 +13,19 @@ import com.band7.installer.protocol.HuamiConstants
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import java.util.UUID
 
 class BleScanner(private val context: Context) {
     private val bluetoothManager =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
 
-    private val uuidXiaomiMi = ParcelUuid(UUID.fromString("0000fe95-0000-1000-8000-00805f9b34fb"))
     private val uuidHuami = ParcelUuid(HuamiConstants.UUID_SERVICE_MIBAND)
 
     fun isBluetoothEnabled(): Boolean = bluetoothManager?.adapter?.isEnabled == true
 
     /**
-     * Collects devices exposed by Android Bluetooth settings:
-     * bonded devices + any GATT-connected devices visible to this process.
-     * Note: Android isolates active GATT connections owned by Mi Fitness / Zepp Life,
-     * so we also support one-tap Xiaomi Account OAuth to fetch MAC + AuthKey directly.
+     * Collects ONLY likely Xiaomi Smart Band 7 / Huami band devices exposed by Android
+     * Bluetooth settings (bonded + GATT-connected visible to this process).
+     * Non-band Bluetooth devices (earbuds, scales, TVs, phones, etc.) are hidden.
      */
     @SuppressLint("MissingPermission")
     fun getBondedDevices(): List<ScannedDevice> {
@@ -36,32 +33,30 @@ class BleScanner(private val context: Context) {
         val adapter = manager.adapter ?: return emptyList()
         val map = LinkedHashMap<String, ScannedDevice>()
 
-        fun add(device: android.bluetooth.BluetoothDevice, fallbackLabel: String) {
+        fun add(device: android.bluetooth.BluetoothDevice) {
             val mac = device.address ?: return
             val name = runCatching { (device.name ?: "").trim() }.getOrDefault("")
-            val isBand = isLikelyBandName(name)
+            if (!isBand7Candidate(name = name, hasHuamiUuid = false, hasHuamiMfg = false)) return
             val existing = map[mac]
-            if (existing == null || (existing.name == fallbackLabel && name.isNotBlank())) {
+            if (existing == null || (existing.name == "小米手环 7" && name.isNotBlank())) {
                 map[mac] = ScannedDevice(
-                    name = name.ifBlank { fallbackLabel },
+                    name = name.ifBlank { "小米手环 7" },
                     mac = mac,
                     rssi = 0,
-                    isLikelyBand = isBand || (existing?.isLikelyBand == true)
+                    isLikelyBand = true
                 )
             }
         }
 
         try {
-            manager.getConnectedDevices(BluetoothProfile.GATT).forEach { add(it, "已连接蓝牙设备") }
-            manager.getConnectedDevices(BluetoothProfile.GATT_SERVER).forEach { add(it, "已连接蓝牙设备") }
-            adapter.bondedDevices.orEmpty().forEach { add(it, "已配对设备") }
+            manager.getConnectedDevices(BluetoothProfile.GATT).forEach { add(it) }
+            manager.getConnectedDevices(BluetoothProfile.GATT_SERVER).forEach { add(it) }
+            adapter.bondedDevices.orEmpty().forEach { add(it) }
         } catch (_: SecurityException) {
             return emptyList()
         }
 
-        return map.values.sortedWith(
-            compareByDescending<ScannedDevice> { it.isLikelyBand }.thenBy { it.name }
-        )
+        return map.values.sortedBy { it.name }
     }
 
     @SuppressLint("MissingPermission")
@@ -83,30 +78,28 @@ class BleScanner(private val context: Context) {
                 val name = runCatching { (record?.deviceName ?: device.name ?: "").trim() }.getOrDefault("")
                 val serviceUuids = record?.serviceUuids ?: emptyList()
 
-                val hasHuamiUuid = serviceUuids.contains(uuidHuami) || serviceUuids.contains(uuidXiaomiMi)
-                val hasHuamiMfg = record?.getManufacturerSpecificData(0x0157) != null ||
-                    record?.getManufacturerSpecificData(0x038F) != null
+                // Strictly match Huami/Band 7 identifiers only (exclude generic Xiaomi 0xFE95 / 0x038F
+                // so earbuds, scales, lamps, speakers, and phones never pollute the list).
+                val hasHuamiUuid = serviceUuids.contains(uuidHuami)
+                val hasHuamiMfg = record?.getManufacturerSpecificData(0x0157) != null
 
-                val isLikelyBand = hasHuamiUuid || hasHuamiMfg || isLikelyBandName(name)
-                val displayName = name.ifBlank {
-                    if (hasHuamiUuid || hasHuamiMfg) "小米/华米穿戴设备" else "附近蓝牙设备"
+                if (!isBand7Candidate(name = name, hasHuamiUuid = hasHuamiUuid, hasHuamiMfg = hasHuamiMfg)) {
+                    return
                 }
 
+                val displayName = name.ifBlank { "小米手环 7" }
                 val existing = discovered[mac]
                 if (existing == null ||
-                    (existing.name == "附近蓝牙设备" && displayName != "附近蓝牙设备") ||
+                    (existing.name == "小米手环 7" && name.isNotBlank()) ||
                     kotlin.math.abs(existing.rssi - result.rssi) >= 4
                 ) {
                     discovered[mac] = ScannedDevice(
-                        name = if (displayName == "附近蓝牙设备" && existing != null) existing.name else displayName,
+                        name = if (name.isBlank() && existing != null) existing.name else displayName,
                         mac = mac,
                         rssi = result.rssi,
-                        isLikelyBand = isLikelyBand || (existing?.isLikelyBand == true)
+                        isLikelyBand = true
                     )
-                    val sorted = discovered.values.sortedWith(
-                        compareByDescending<ScannedDevice> { it.isLikelyBand }
-                            .thenByDescending { it.rssi }
-                    )
+                    val sorted = discovered.values.sortedByDescending { it.rssi }
                     trySend(sorted)
                 }
             }
@@ -135,15 +128,47 @@ class BleScanner(private val context: Context) {
         }
     }
 
-    private fun isLikelyBandName(raw: String): Boolean {
-        val lower = raw.lowercase()
-        return lower.contains("band 7") ||
-            lower.contains("smart band") ||
-            lower.contains("mi band") ||
-            lower.contains("miband") ||
-            lower.contains("xiaomi") ||
-            lower.contains("amazfit") ||
-            lower.contains("zepp") ||
-            lower.contains("手环")
+    internal fun isBand7Candidate(
+        name: String,
+        hasHuamiUuid: Boolean,
+        hasHuamiMfg: Boolean
+    ): Boolean {
+        val lower = name.trim().lowercase()
+        val isRejected = EXCLUDED_KEYWORDS.any { lower.contains(it) }
+        if (isRejected) return false
+
+        val isExactBand7Name = BAND7_EXACT_KEYWORDS.any { lower.contains(it) }
+        if (isExactBand7Name) return true
+
+        val isGenericBandName = GENERIC_BAND_KEYWORDS.any { lower.contains(it) }
+        return hasHuamiUuid || hasHuamiMfg || isGenericBandName
+    }
+
+    companion object {
+        private val BAND7_EXACT_KEYWORDS = listOf(
+            "band 7",
+            "band7",
+            "手环 7",
+            "手环7",
+            "m2129",
+            "m2130",
+            "l66"
+        )
+        private val GENERIC_BAND_KEYWORDS = listOf(
+            "smart band",
+            "mi band",
+            "miband",
+            "xiaomi band",
+            "小米手环"
+        )
+        private val EXCLUDED_KEYWORDS = listOf(
+            "7 pro",
+            "band 8", "band 9", "band 10", "band 6", "band 5", "band 4", "band 3", "band 2",
+            "handband 8", "handband 9",
+            "手环 8", "手环8", "手环 9", "手环9", "手环 10", "手环10", "手环 6", "手环6",
+            "手环 5", "手环5", "手环 4", "手环4", "手环 3", "手环3",
+            "buds", "airdots", "earphone", "headphone", "speaker", "scale", "lamp",
+            "watch", "phone", "pad", "tv", "router", "toothbrush", "band pro"
+        )
     }
 }

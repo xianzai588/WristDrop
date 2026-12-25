@@ -95,8 +95,8 @@ class XiaomiLoginActivity : ComponentActivity() {
             text = "浏览器登录"
             textSize = 12f
             isAllCaps = false
-            setTextColor(Color.parseColor("#1677FF"))
-            setBackgroundColor(Color.parseColor("#EAF3FF"))
+            setTextColor(Color.parseColor("#2563EB"))
+            setBackgroundColor(Color.parseColor("#EAF1FF"))
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener { openInSystemBrowser() }
         }

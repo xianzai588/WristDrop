@@ -54,6 +54,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             savedDevices = deviceStore.loadDevices().map { normalizeSavedDeviceName(it) },
             localAppRecords = appRegistry.loadRecords(),
             requestHighMtu = deviceStore.getHighMtuEnabled(),
+            allowStandaloneAuth = deviceStore.getStandaloneAuthEnabled(),
             missingPermissions = !BlePermissions.hasAllPermissions(application)
         )
     )
@@ -73,7 +74,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         onDeviceInfoChanged = { info ->
             _uiState.update { it.copy(deviceInfo = info) }
         },
-        onLog = { level, tag, msg -> addLog(level, tag, msg) }
+        onLog = { level, tag, msg -> addLog(level, tag, msg) },
+        onAuthModeChanged = { mode ->
+            _uiState.update { it.copy(authMode = mode) }
+        }
     )
 
     private var scanJob: Job? = null
@@ -146,6 +150,12 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         deviceStore.setHighMtuEnabled(enabled)
         _uiState.update { it.copy(requestHighMtu = enabled) }
         addLog(LogLevel.INFO, "CFG", "高 MTU 模式已${if (enabled) "开启 (247)" else "关闭 (23)"}")
+    }
+
+    fun setStandaloneAuthEnabled(enabled: Boolean) {
+        deviceStore.setStandaloneAuthEnabled(enabled)
+        _uiState.update { it.copy(allowStandaloneAuth = enabled) }
+        addLog(LogLevel.INFO, "CFG", "无官方 App 独立连接模式已${if (enabled) "开启" else "关闭"}")
     }
 
     fun startScan() {
@@ -319,13 +329,14 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             bleClient.connectAndAuth(
                 mac = device.mac,
                 authKeyHex = device.authKey.takeIf { it.isNotBlank() },
-                requestHighMtu = _uiState.value.requestHighMtu
+                requestHighMtu = _uiState.value.requestHighMtu,
+                allowStandaloneAuth = _uiState.value.allowStandaloneAuth
             ).onSuccess { (_, authMode) ->
                 _uiState.update { it.copy(authMode = authMode) }
                 val tip = if (authMode == AuthMode.AUTH_KEY) {
-                    "手环 7 认证成功（完整模式）"
+                    "已连接（独立模式）"
                 } else {
-                    "蓝牙地址直连成功（免密兼容模式）"
+                    "已连接，不影响官方 App 设置和小爱"
                 }
                 showToast(tip)
             }.onFailure { err ->
@@ -344,6 +355,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun disconnect() {
+        val wasFullAuth = _uiState.value.authMode == AuthMode.AUTH_KEY
         installJob?.cancel()
         installJob = null
         lastRawAppsA0 = emptyList()
@@ -361,6 +373,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 installedApps = emptyList(),
                 appsStatusHint = null
             )
+        }
+        if (wasFullAuth) {
+            addLog(LogLevel.WARN, "CONN", "此前使用了独立 AuthKey 认证；若官方 App 设置或小爱同学异常，请开关一次手机蓝牙")
+            showToast("已断开；若官方 App 设置或小爱异常，请开关一次蓝牙")
         }
     }
 
@@ -600,10 +616,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     val wfCount = merged.count { it.type == InstalledType.WATCHFACE }
                     val unkCount = merged.count { it.type == InstalledType.UNKNOWN }
                     val hint = when {
-                        merged.isEmpty() -> "手环未返回列表，可查看本地安装记录或使用手动卸载"
-                        unkCount > 0 -> "已读取：$appCount 个小程序 · $wfCount 个表盘 · $unkCount 项待确认"
-                        inv.watchfaceQuerySucceeded -> "已精确区分：$appCount 个小程序 · $wfCount 个表盘"
+                        merged.isEmpty() -> "未读取到手环列表，可查看本地安装记录或手动输入 ID 卸载"
+                        inv.watchfaceQuerySucceeded -> "已读取：$appCount 个小程序 · $wfCount 个表盘"
                         inv.displayItemsQuerySucceeded -> "已按手环应用菜单区分：$appCount 个小程序 · $wfCount 个表盘"
+                        unkCount > 0 -> "共读取 ${merged.size - merged.count { it.type == InstalledType.SYSTEM }} 项，其中 $unkCount 项未标注类型，点右侧编辑即可归类"
                         else -> "已读取：$appCount 个小程序 · $wfCount 个表盘"
                     }
                     _uiState.update { it.copy(isLoadingApps = false, appsStatusHint = hint) }
@@ -661,11 +677,16 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(installedApps = merged) }
     }
 
-    fun saveAppNote(appIdHex: String, note: String, description: String? = null) {
-        val updated = appRegistry.setAppNote(appIdHex, note, description)
+    fun saveAppNote(
+        appIdHex: String,
+        note: String,
+        description: String? = null,
+        kindLabel: String? = null
+    ) {
+        val updated = appRegistry.setAppNote(appIdHex, note, description, kindLabel)
         _uiState.update { it.copy(localAppRecords = updated) }
         rebuildMergedApps()
-        showToast("已保存应用信息")
+        showToast("已保存备注与分类")
     }
 
     fun deleteLocalRecord(recordId: String) {

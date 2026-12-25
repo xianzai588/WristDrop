@@ -90,6 +90,7 @@ data class InstallerUiState(
     val isUninstalling: Boolean = false,
     val appsStatusHint: String? = null,
     val requestHighMtu: Boolean = true,
+    val allowStandaloneAuth: Boolean = false,
     val logs: List<LogEntry> = emptyList(),
     val missingPermissions: Boolean = false,
     val isCloudLoading: Boolean = false,

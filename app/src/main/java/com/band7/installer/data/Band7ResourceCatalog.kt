@@ -20,21 +20,21 @@ data class Band7ResourceItem(
 object Band7ResourceCatalog {
     val items: List<Band7ResourceItem> = listOf(
         Band7ResourceItem(
-            title = "米坛社区 · 小米手环 7 专区",
+            title = "米坛社区 · 手环 7 专区",
             author = "推荐主站",
-            description = "直达小米手环 7 资源商城（分类 90），中文小程序、表盘与工具最全",
+            description = "中文小程序、表盘与玩机工具资源商城",
             url = "https://www.bandbbs.cn/resources/categories/90/"
         ),
         Band7ResourceItem(
             title = "AmazfitWatchfaces · 手环 7",
-            author = "表盘库",
-            description = "小米手环 7 专用表盘库，按风格筛选下载 .bin",
+            author = "国际表盘库",
+            description = "按风格筛选并下载手环 7 专用 .bin 表盘",
             url = "https://amazfitwatchfaces.com/mi-band-7/"
         ),
         Band7ResourceItem(
             title = "mmk.pw · 手环 7 工具站",
             author = "melianmiko",
-            description = "ToolBox 等手环 7 工具与使用文档官方页面",
+            description = "ToolBox 等手环 7 实用工具与文档",
             url = "https://mmk.pw/en/zepp/"
         )
     )

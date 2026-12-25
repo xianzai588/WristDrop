@@ -21,10 +21,11 @@ class Huami2021CodecTest {
         for ((idx, chunk) in chunks.withIndex()) {
             val res = decoder.decode(chunk)
             assertNotNull(res)
+            assertEquals(HuamiConstants.ENDPOINT_AUTH, res!!.endpoint)
             if (idx < chunks.lastIndex) {
-                assertEquals(false, res!!.needsAck)
+                assertEquals(false, res.needsAck)
             } else {
-                assertEquals(true, res!!.needsAck)
+                assertEquals(true, res.needsAck)
                 frame = res.frame
             }
         }
@@ -48,7 +49,8 @@ class Huami2021CodecTest {
 
         val res = decoder.decode(chunks.first())
         assertNotNull(res?.frame)
-        assertEquals(HuamiConstants.ENDPOINT_APPS, res!!.frame!!.endpoint)
+        assertEquals(HuamiConstants.ENDPOINT_APPS, res!!.endpoint)
+        assertEquals(HuamiConstants.ENDPOINT_APPS, res.frame!!.endpoint)
         assertEquals(true, res.frame!!.encrypted)
         assertArrayEquals(payload, res.frame!!.payload)
     }

@@ -195,7 +195,7 @@ object Band7SystemApps {
                 type = resolvedType,
                 isCurrentWatchface = isWf && (hex == normalizedCurrentWf),
                 isBuiltInWatchface = isBuiltInWf,
-                customNote = local?.name ?: app.customNote,
+                customNote = local?.name?.takeIf { it.isNotBlank() } ?: app.customNote,
                 description = defaultDescription,
                 author = local?.author ?: app.author,
                 kindLabel = resolvedKindLabel,

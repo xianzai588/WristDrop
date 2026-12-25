@@ -80,26 +80,34 @@ class AppRegistryStore(private val context: Context) {
         return trimmed
     }
 
-    fun setAppNote(appIdHex: String, note: String, description: String? = null): List<LocalAppRecord> {
+    fun setAppNote(
+        appIdHex: String,
+        note: String,
+        description: String? = null,
+        kindLabel: String? = null
+    ): List<LocalAppRecord> {
         val normalized = appIdHex.uppercase().padStart(8, '0')
         val cleanNote = note.trim()
         val cleanDesc = description?.trim()
+        val cleanKind = kindLabel?.trim()?.takeIf { it == "小程序" || it == "表盘" }
         val current = loadRecords().toMutableList()
         val idx = current.indexOfFirst { it.appIdHex.equals(normalized, ignoreCase = true) }
         if (idx >= 0) {
             val existing = current[idx]
             current[idx] = existing.copy(
-                name = cleanNote.ifBlank { existing.fileName.ifBlank { normalized } },
-                description = if (description != null) cleanDesc?.takeIf { it.isNotBlank() } else existing.description
+                name = cleanNote,
+                description = if (description != null) cleanDesc?.takeIf { it.isNotBlank() } else existing.description,
+                kindLabel = cleanKind ?: existing.kindLabel
             )
-        } else if (cleanNote.isNotBlank() || !cleanDesc.isNullOrBlank()) {
+        } else if (cleanNote.isNotBlank() || !cleanDesc.isNullOrBlank() || cleanKind != null) {
             current.add(
                 0,
                 LocalAppRecord(
                     id = "note_$normalized",
-                    name = cleanNote.ifBlank { normalized },
+                    name = cleanNote,
                     fileName = "",
                     description = cleanDesc?.takeIf { it.isNotBlank() },
+                    kindLabel = cleanKind,
                     appIdHex = normalized,
                     installedAt = System.currentTimeMillis()
                 )

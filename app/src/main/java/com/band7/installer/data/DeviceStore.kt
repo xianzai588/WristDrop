@@ -49,6 +49,12 @@ class DeviceStore(context: Context) {
         prefs.edit().putBoolean(KEY_HIGH_MTU, enabled).apply()
     }
 
+    fun getStandaloneAuthEnabled(): Boolean = prefs.getBoolean(KEY_STANDALONE_AUTH, false)
+
+    fun setStandaloneAuthEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STANDALONE_AUTH, enabled).apply()
+    }
+
     private fun persist(devices: List<SavedDevice>) {
         val arr = JSONArray()
         for (d in devices) {
@@ -68,5 +74,6 @@ class DeviceStore(context: Context) {
         private const val PREFS_NAME = "band7_installer_prefs"
         private const val KEY_DEVICES = "saved_devices"
         private const val KEY_HIGH_MTU = "high_mtu_enabled"
+        private const val KEY_STANDALONE_AUTH = "standalone_auth_enabled"
     }
 }

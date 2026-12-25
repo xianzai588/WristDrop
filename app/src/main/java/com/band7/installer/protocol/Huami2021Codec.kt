@@ -190,7 +190,8 @@ class Huami2021ChunkedDecoder(
         val frame: ChunkedFrame?,
         val needsAck: Boolean,
         val ackHandle: Byte,
-        val ackCount: Byte
+        val ackCount: Byte,
+        val endpoint: Short = 0
     )
 
     @Synchronized
@@ -247,7 +248,7 @@ class Huami2021ChunkedDecoder(
         target.put(data, i, payloadLen)
 
         if (!lastChunk) {
-            return DecodeResult(null, needsAck, handle, count)
+            return DecodeResult(null, needsAck, handle, count, currentEndpoint)
         }
 
         var raw = target.array()
@@ -275,7 +276,8 @@ class Huami2021ChunkedDecoder(
             frame = ChunkedFrame(endpoint, raw, encrypted),
             needsAck = needsAck,
             ackHandle = handle,
-            ackCount = count
+            ackCount = count,
+            endpoint = endpoint
         )
     }
 

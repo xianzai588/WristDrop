@@ -51,7 +51,8 @@ class BleClient(
     private val context: Context,
     private val onStateChanged: (ConnectionState, String) -> Unit,
     private val onDeviceInfoChanged: (DeviceInfo) -> Unit,
-    private val onLog: (LogLevel, String, String) -> Unit
+    private val onLog: (LogLevel, String, String) -> Unit,
+    private val onAuthModeChanged: (AuthMode) -> Unit = {}
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gattMutex = Mutex()
@@ -88,10 +89,33 @@ class BleClient(
     private var appsServiceEncrypted: Boolean = false
 
     @Volatile
+    private var authNotifyEnabled: Boolean = false
+
+    @Volatile
+    private var watchfaceSetPending: Boolean = false
+
+    @Volatile
     private var isAuthenticated: Boolean = false
 
     @Volatile
     private var currentAuthMode: AuthMode = AuthMode.NONE
+
+    @Volatile
+    private var currentAllowStandaloneAuth: Boolean = false
+
+    private fun updateAuthMode(mode: AuthMode) {
+        currentAuthMode = mode
+        onAuthModeChanged(mode)
+    }
+
+    private fun is0017EndpointActive(endpoint: Short): Boolean = when (endpoint) {
+        HuamiConstants.ENDPOINT_AUTH -> authResultDeferred != null
+        HuamiConstants.ENDPOINT_APPS -> appsListDeferred != null || deleteAckDeferred != null
+        HuamiConstants.ENDPOINT_WATCHFACES ->
+            watchfaceListDeferred != null || currentWatchfaceDeferred != null || watchfaceSetPending
+        HuamiConstants.ENDPOINT_DISPLAY_ITEMS -> displayItemsDeferred != null
+        else -> false
+    }
 
     @Volatile
     private var cancelInstallRequested: Boolean = false
@@ -110,7 +134,9 @@ class BleClient(
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     onLog(LogLevel.WARN, "GATT", "连接已断开 (status=$status)")
                     isAuthenticated = false
-                    currentAuthMode = AuthMode.NONE
+                    authNotifyEnabled = false
+                    watchfaceSetPending = false
+                    updateAuthMode(AuthMode.NONE)
                     encoder.reset()
                     decoder.reset()
                     val ex = IllegalStateException("手环连接已断开 (status=$status)")
@@ -216,8 +242,12 @@ class BleClient(
     private fun handleNotification(uuid: UUID, raw: ByteArray) {
         when (uuid) {
             HuamiConstants.UUID_CHAR_CHUNKED_2021_READ -> {
-                onLog(LogLevel.RX, "0017", ByteUtils.bytesToHex(raw, spaced = true))
                 val decoded = decoder.decode(raw) ?: return
+                if (!is0017EndpointActive(decoded.endpoint)) {
+                    decoder.reset()
+                    return
+                }
+                onLog(LogLevel.RX, "0017", ByteUtils.bytesToHex(raw, spaced = true))
                 if (decoded.needsAck) {
                     val ack = Huami2021ChunkedDecoder.buildAck(decoded.ackHandle, decoded.ackCount)
                     scope.launch {
@@ -307,6 +337,7 @@ class BleClient(
                         currentWatchfaceDeferred?.complete(evt.idHex)
                     }
                     is WatchfaceEvent.SetAck -> {
+                        watchfaceSetPending = false
                         onLog(LogLevel.INFO, "WF", "切换表盘回执: status=${evt.status}")
                     }
                     WatchfaceEvent.Ignored -> {
@@ -320,7 +351,8 @@ class BleClient(
     suspend fun connectAndAuth(
         mac: String,
         authKeyHex: String?,
-        requestHighMtu: Boolean
+        requestHighMtu: Boolean,
+        allowStandaloneAuth: Boolean = false
     ): Result<Pair<DeviceInfo, AuthMode>> {
         disconnect()
         return runCatching {
@@ -334,7 +366,10 @@ class BleClient(
             val cleanKey = authKeyHex?.trim().orEmpty()
 
             auth = if (cleanKey.isNotEmpty()) Huami2021Auth(cleanKey) else null
-            currentAuthMode = AuthMode.NONE
+            currentAllowStandaloneAuth = allowStandaloneAuth
+            updateAuthMode(AuthMode.NONE)
+            authNotifyEnabled = false
+            watchfaceSetPending = false
             currentMtu = HuamiConstants.DEFAULT_MTU
             currentInfo = DeviceInfo(mtu = currentMtu)
             encoder.reset()
@@ -381,40 +416,42 @@ class BleClient(
             currentInfo = currentInfo.copy(mtu = currentMtu)
             onDeviceInfoChanged(currentInfo)
 
-            // Subscribe notifications on 1531 and (if present) 0017
+            // Subscribe to 1531 first. Avoid touching 0017 unless we actually need it,
+            // so we don't interfere with an active Mi Fitness / Zepp Life session.
             setNotify(charFwControl!!, true)
-            if (charAuthNotify != null) {
-                runCatching { setNotify(charAuthNotify!!, true) }
-            }
             delay(120)
 
-            if (auth != null) {
-                // Full ECDH-B163 + AuthKey handshake (works even if official app is closed)
+            // Coexistence-first: always probe whether the band already has an active
+            // authenticated session (established by Mi Fitness / Zepp Life).
+            // Never silently run 0x0082 ECDH on a shared BLE ACL link, because that
+            // overwrites the official app's session key and breaks its settings & XiaoAI.
+            onStateChanged(ConnectionState.AUTHENTICATING, "正在连接手环...")
+            var probeOk = probeExistingSession()
+            if (!probeOk) {
+                delay(400)
+                probeOk = probeExistingSession()
+            }
+            if (probeOk) {
+                isAuthenticated = true
+                updateAuthMode(AuthMode.DIRECT_MAC)
+                onLog(LogLevel.INFO, "AUTH", "已复用官方 App 的已认证会话（共存模式），不影响官方设置与小爱同学")
+            } else if (allowStandaloneAuth && auth != null) {
                 if (charAuthWrite == null || charAuthNotify == null) {
                     error("未找到 2021 认证特征 (0016/0017)")
                 }
+                onLog(LogLevel.WARN, "AUTH", "已开启独立模式，正在执行 AuthKey 认证（若官方 App 后台仍在连接，断开后需开关一次蓝牙）")
                 performAuthInternal()
-                currentAuthMode = AuthMode.AUTH_KEY
             } else {
-                // Direct MAC mode (Suiteki's checkAuthed compatibility path)
-                onStateChanged(ConnectionState.AUTHENTICATING, "正在探测当前手环会话状态...")
-                val probeOk = probeExistingSession()
-                if (probeOk) {
-                    isAuthenticated = true
-                    currentAuthMode = AuthMode.DIRECT_MAC
-                    onLog(LogLevel.INFO, "AUTH", "免密直连成功：手环当前已有官方 App 建立的已认证会话")
-                } else {
-                    error("手环当前未处于已认证状态。你可以：① 先打开 Zepp Life / 小米运动健康保持手环已连接再试；② 在绑定页补填 32 位 AuthKey")
-                }
+                error("未检测到官方 App 连接手环。请先打开「小米运动健康」或「Zepp Life」确认手环已连接，再回来点「连接」")
             }
 
             // Read basic device metadata (non-fatal if any field fails)
             readDeviceInfo()
 
             val readyMsg = if (currentAuthMode == AuthMode.AUTH_KEY) {
-                "已认证（完整模式），MTU=$currentMtu"
+                "已连接（独立模式）"
             } else {
-                "已直连（免密兼容模式），MTU=$currentMtu"
+                "已连接 · 不影响官方设置和小爱"
             }
             onStateChanged(ConnectionState.READY, readyMsg)
             currentInfo to currentAuthMode
@@ -447,8 +484,17 @@ class BleClient(
         }
     }
 
+    private suspend fun ensureAuthNotifyEnabled() {
+        val ch = charAuthNotify ?: return
+        if (authNotifyEnabled) return
+        setNotify(ch, true)
+        authNotifyEnabled = true
+        delay(80)
+    }
+
     private suspend fun performAuthInternal() {
         val authMachine = auth ?: error("未配置 AuthKey")
+        ensureAuthNotifyEnabled()
         onStateChanged(ConnectionState.AUTHENTICATING, "正在执行 ECDH-B163 + AuthKey 认证...")
         encoder.clearEncryption()
         decoder.reset()
@@ -456,14 +502,18 @@ class BleClient(
 
         val resultD = CompletableDeferred<Result<Unit>>()
         authResultDeferred = resultD
+        try {
+            val step1 = authMachine.startHandshake()
+            onLog(LogLevel.INFO, "AUTH", "发送临时公钥 (52 字节, 端点 0x0082)")
+            sendChunked(HuamiConstants.ENDPOINT_AUTH, step1, encrypt = false)
 
-        val step1 = authMachine.startHandshake()
-        onLog(LogLevel.INFO, "AUTH", "发送临时公钥 (52 字节, 端点 0x0082)")
-        sendChunked(HuamiConstants.ENDPOINT_AUTH, step1, encrypt = false)
-
-        val result = withTimeoutOrNull(12_000) { resultD.await() }
-            ?: Result.failure(IllegalStateException("AuthKey 认证超时，请确认手环未被官方 App 抢占连接"))
-        result.getOrThrow()
+            val result = withTimeoutOrNull(12_000) { resultD.await() }
+                ?: Result.failure(IllegalStateException("AuthKey 认证超时，请确认手环未被官方 App 抢占连接"))
+            result.getOrThrow()
+            updateAuthMode(AuthMode.AUTH_KEY)
+        } finally {
+            authResultDeferred = null
+        }
     }
 
     private suspend fun readDeviceInfo() {
@@ -635,17 +685,17 @@ class BleClient(
                     }
 
                     TransferProtocol.ControlEvent.AuthRequired -> {
-                        if (auth == null) {
-                            error("当前为免密直连模式，但手环会话已失效，请保持官方 App 已连接或补填 AuthKey")
+                        if (!currentAllowStandaloneAuth || auth == null) {
+                            error("手环连接已断开，请确认「小米运动健康」或「Zepp Life」在后台已连上手环后重试")
                         }
                         if (reAuthAttempts >= 1) {
-                            error("手环多次要求重新认证，请检查 AuthKey 是否正确")
+                            error("手环多次要求重新认证，请检查密钥是否匹配")
                         }
                         reAuthAttempts++
-                        onLog(LogLevel.WARN, "INST", "收到 10 D2 03，自动重新执行 AuthKey 认证...")
-                        onProgress(0, totalSize, 0f, "认证已过期，正在自动重连认证...")
+                        onLog(LogLevel.WARN, "INST", "收到 10 D2 03，独立模式下自动重新认证...")
+                        onProgress(0, totalSize, 0f, "连接已断开，正在自动恢复...")
                         performAuthInternal()
-                        onStateChanged(ConnectionState.INSTALLING, "重认证成功，重新开始安装...")
+                        onStateChanged(ConnectionState.INSTALLING, "已恢复连接，继续安装...")
                         writeCharacteristic(charFwControl!!, TransferProtocol.buildRequestParameters(), withResponse = true)
                     }
 
@@ -703,6 +753,7 @@ class BleClient(
             return Result.failure(IllegalStateException("请先在「绑定」页连接并认证手环"))
         }
         return runCatching {
+            ensureAuthNotifyEnabled()
             // 1. Query 0x00A0 (all apps + watchfaces mixed, plaintext by default)
             val appsD = CompletableDeferred<List<InstalledApp>>()
             appsListDeferred = appsD
@@ -765,7 +816,7 @@ class BleClient(
                 }
                 currentWfId = withTimeoutOrNull(3_000) { curWfD.await() }
             } else {
-                onLog(LogLevel.INFO, "WF", "免密直连模式跳过加密端点 0x0023，无法精确区分表盘与小程序")
+                onLog(LogLevel.INFO, "WF", "共存/免密模式跳过加密端点 0x0023 / 0x0026，避免覆盖官方 App 会话")
             }
 
             // 3. Query 0x0026 display items (encrypted, apps drawer only)
@@ -816,12 +867,19 @@ class BleClient(
             return Result.failure(IllegalStateException("切换表盘需要完整 AuthKey 认证"))
         }
         return runCatching {
+            ensureAuthNotifyEnabled()
+            watchfaceSetPending = true
             onLog(LogLevel.TX, "WF", "切换当前表盘: 0x${"%08X".format(watchfaceIdInt)}")
             sendChunked(
                 HuamiConstants.ENDPOINT_WATCHFACES,
                 WatchfaceProtocol.buildSetWatchface(watchfaceIdInt),
                 encrypt = true
             )
+            // Keep ACK window open briefly for SetAck, then close it
+            scope.launch {
+                delay(2_500)
+                watchfaceSetPending = false
+            }
         }
     }
 
@@ -835,6 +893,7 @@ class BleClient(
         }
         val hex = String.format("%08X", appIdInt)
         return runCatching {
+            ensureAuthNotifyEnabled()
             val ackD = CompletableDeferred<AppsEvent.DeleteAck>()
             deleteAckDeferred = ackD
             onLog(LogLevel.TX, "APPS", "发送卸载命令 (0x00A0, enc=$appsServiceEncrypted): 0x$hex")
@@ -973,7 +1032,9 @@ class BleClient(
 
     private fun disconnectInternal() {
         isAuthenticated = false
-        currentAuthMode = AuthMode.NONE
+        authNotifyEnabled = false
+        watchfaceSetPending = false
+        updateAuthMode(AuthMode.NONE)
         val g = gatt
         gatt = null
         charAuthWrite = null

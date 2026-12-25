@@ -214,7 +214,7 @@ object HuamiCloudClient {
                     ?: item.optString("deviceSource", "").takeIf { it.isNotBlank() }
                 val friendlyName = humanDeviceName(model, item.optString("deviceName", ""))
                 val isBand7 = friendlyName.contains("7") ||
-                    model == "260" || model == "261" ||
+                    model in setOf("260", "261", "262", "263", "264") ||
                     (model?.lowercase()?.contains("l66") == true) ||
                     (model?.lowercase()?.contains("m2129") == true) ||
                     (model?.lowercase()?.contains("m2130") == true)
@@ -254,12 +254,18 @@ object HuamiCloudClient {
         val m = model?.trim()?.lowercase().orEmpty()
         val d = deviceName.trim()
         return when {
-            m == "260" || m.contains("m2129") -> "小米手环 7（标准版）"
-            m == "261" || m.contains("m2130") -> "小米手环 7 NFC 版"
-            m.contains("l66w") -> "小米手环 7 NFC 版"
+            m == "260" || m.contains("m2130") -> "小米手环 7 NFC 版"
+            m == "261" -> "小米手环 7 NFC 版（海外）"
+            m == "262" || m.contains("m2129") -> "小米手环 7（标准版）"
+            m == "263" -> "小米手环 7（海外标准版）"
+            m == "264" -> "小米手环 7"
+            m.contains("l66w") -> "小米手环 7"
             m.contains("l66") -> "小米手环 7"
-            d == "260" -> "小米手环 7（标准版）"
-            d == "261" -> "小米手环 7 NFC 版"
+            d == "260" -> "小米手环 7 NFC 版"
+            d == "261" -> "小米手环 7 NFC 版（海外）"
+            d == "262" -> "小米手环 7（标准版）"
+            d == "263" -> "小米手环 7（海外标准版）"
+            d == "264" -> "小米手环 7"
             d.isNotBlank() && !d.all { it.isDigit() } -> d
             !model.isNullOrBlank() && !model.all { it.isDigit() } -> model
             else -> "小米手环 7"

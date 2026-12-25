@@ -1,5 +1,7 @@
 package com.band7.installer.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,16 +12,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.Watch
+import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -59,6 +67,7 @@ import com.band7.installer.ui.screens.LogScreen
 import com.band7.installer.ui.screens.UninstallScreen
 import com.band7.installer.ui.theme.SuccessGreen
 import com.band7.installer.ui.theme.SuccessGreenSoft
+import com.band7.installer.ui.theme.SuccessGreenSoftDark
 import com.band7.installer.ui.theme.WarningAmber
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -267,10 +276,12 @@ fun InstallerApp(
             )
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 0.dp
-            ) {
+            Column {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp
+                ) {
                 val itemColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = MaterialTheme.colorScheme.primary,
                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -279,24 +290,40 @@ fun InstallerApp(
                 NavigationBarItem(
                     selected = currentTab == 0,
                     onClick = { currentTab = 0 },
-                    icon = { Icon(Icons.Rounded.Watch, contentDescription = "绑定") },
-                    label = { Text("绑定", fontWeight = FontWeight.Medium) },
+                    icon = {
+                        Icon(
+                            if (currentTab == 0) Icons.Rounded.Watch else Icons.Outlined.Watch,
+                            contentDescription = "手环"
+                        )
+                    },
+                    label = { Text("手环", fontWeight = FontWeight.Medium) },
                     colors = itemColors
                 )
                 NavigationBarItem(
                     selected = currentTab == 1,
                     onClick = { currentTab = 1 },
-                    icon = { Icon(Icons.Rounded.AddCircleOutline, contentDescription = "安装") },
+                    icon = {
+                        Icon(
+                            if (currentTab == 1) Icons.Rounded.AddCircle else Icons.Outlined.AddCircleOutline,
+                            contentDescription = "安装"
+                        )
+                    },
                     label = { Text("安装", fontWeight = FontWeight.Medium) },
                     colors = itemColors
                 )
                 NavigationBarItem(
                     selected = currentTab == 2,
                     onClick = { currentTab = 2 },
-                    icon = { Icon(Icons.Rounded.Apps, contentDescription = "卸载") },
-                    label = { Text("卸载", fontWeight = FontWeight.Medium) },
+                    icon = {
+                        Icon(
+                            if (currentTab == 2) Icons.Rounded.Apps else Icons.Outlined.Apps,
+                            contentDescription = "管理"
+                        )
+                    },
+                    label = { Text("管理", fontWeight = FontWeight.Medium) },
                     colors = itemColors
                 )
+            }
             }
         }
     ) { padding ->
@@ -316,6 +343,7 @@ fun InstallerApp(
                     onReAuth = viewModel::reAuthenticate,
                     onDisconnect = viewModel::disconnect,
                     onHighMtuChange = viewModel::setHighMtuEnabled,
+                    onStandaloneAuthChange = viewModel::setStandaloneAuthEnabled,
                     onPickLogFile = onPickLogFile,
                     onParsePastedText = viewModel::parsePastedAuthText,
                     onClearImported = viewModel::clearImportedEntries,
@@ -354,11 +382,12 @@ private fun StatusDotPill(
     authMode: AuthMode,
     onClick: () -> Unit
 ) {
+    val dark = isSystemInDarkTheme()
     val (bg, fg, label) = when (state) {
         ConnectionState.READY -> Triple(
-            SuccessGreenSoft,
+            if (dark) SuccessGreenSoftDark else SuccessGreenSoft,
             SuccessGreen,
-            if (authMode == AuthMode.DIRECT_MAC) "已直连" else "已连接"
+            if (authMode == AuthMode.AUTH_KEY) "独立连接" else "已连接"
         )
         ConnectionState.INSTALLING -> Triple(
             MaterialTheme.colorScheme.primaryContainer,
@@ -388,12 +417,22 @@ private fun StatusDotPill(
         shape = RoundedCornerShape(99.dp),
         color = bg
     ) {
-        Text(
-            text = label,
-            color = fg,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(fg, CircleShape)
+            )
+            Text(
+                text = label,
+                color = fg,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }
