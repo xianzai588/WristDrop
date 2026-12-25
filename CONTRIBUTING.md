@@ -20,6 +20,9 @@
 ```powershell
 # Windows PowerShell
 gradle testDebugUnitTest assembleDebug
+
+# 校验配套小程序 band7-storage（需 Node.js + Python 3）
+python band7-storage/build.py --verify
 ```
 
 核心协议模块位于 `app/src/main/java/com/band7/installer/protocol/`，**零 Android 依赖**，可直接在 JVM 单元测试中快速验证。
@@ -46,6 +49,9 @@ Requirements: JDK 21, Android SDK (`compileSdk 36`, `minSdk 26`), Gradle 8.14.
 
 ```bash
 gradle testDebugUnitTest assembleDebug
+
+# Verify bundled band7-storage companion mini-app (requires Node.js + Python 3)
+python3 band7-storage/build.py --verify
 ```
 
 ### Pull Request Flow

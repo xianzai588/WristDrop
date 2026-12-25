@@ -25,6 +25,9 @@ jobs:
         with:
           gradle-version: "8.14"
 
+      - name: Verify companion mini-app (band7-storage)
+        run: python3 band7-storage/build.py --verify
+
       - name: Run unit tests & build debug APK
         run: gradle --no-daemon testDebugUnitTest assembleDebug
 
@@ -33,4 +36,11 @@ jobs:
         with:
           name: WristDrop-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload companion mini-app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wristdrop-storage-bin
+          path: band7-storage/dist/wristdrop-storage.bin
           if-no-files-found: error

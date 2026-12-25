@@ -20,7 +20,7 @@
 
 1. Keep **Mi Fitness** or **Zepp Life** connected to your Xiaomi Smart Band 7 in the background.
 2. Open **WristDrop** and connect to your band.
-3. Pick a `.bin`, `.zip`, or `.zab` file (or share/open it directly into WristDrop from your browser or file manager), preview it, and push it to the band.
+3. Pick one or multiple `.bin`, `.zip`, or `.zab` files (or share/open them directly into WristDrop from your browser or file manager), preview them, and flash them sequentially.
 
 No login or AuthKey extraction is required for normal use. An optional standalone AuthKey mode exists under settings if you don't run the official app.
 
@@ -32,21 +32,21 @@ Many third-party installers run a fresh `0x0082` ECDH handshake over the shared 
 
 WristDrop probes the existing session via `0xD2` first (retrying once after `400ms`), skips `0x0082` when already authenticated, only ACKs `0017` frames for its own active endpoints, and never turns off remote CCCD notifications on disconnect. Scanning filters to Huami BLE identifiers (`0xFEE0` / `0x0157`) and Band 7 names while excluding earbuds, watches, Band 7 Pro, and other generations (cloud/name mapping covers `260`/`261` NFC and `262`/`263` Standard).
 
-## Preview & management
+## Preview, batch queue & management
 
 - Decodes standard PNG/JPG/WebP/GIF assets (with dimension parsing) and Zepp OS proprietary TGA assets (`TGA-P`, `TGA-RLP`, `TGA-16`, `TGA-32`, `SOMH` width crop, plus nested `device.zip`), skipping blank/AOD/mask layers and rendering previews inside a Band 7 screen bezel before flashing.
+- Supports **batch install queues** (multi-pick, append, and Android `SEND_MULTIPLE` shares) with high-speed chunked transfer optimizations, plus **batch multi-select uninstall** in the Manage tab.
 - Caches icons and previews locally for the Manage tab (with pull-to-refresh). Older third-party items can be tagged and renamed manually.
 - In standalone mode, queries the active watchface over `0x0023` (displaying it on the Home screen) and lets you switch installed watchfaces.
 
-## Companion mini-app: WristDrop Storage
+## Companion mini-app: WristDrop Storage (v1.1.0)
 
-This repository also includes the lightweight Band 7 mini-app [WristDrop Storage (`band7-storage/`)](band7-storage/README.md). Install `band7-storage/dist/wristdrop-storage.bin` directly with WristDrop to:
+This repository also includes the lightweight Band 7 mini-app [WristDrop Storage (`band7-storage/`)](band7-storage/README.md). Install `band7-storage/dist/wristdrop-storage.bin` directly with WristDrop (without touching system or Bluetooth settings) to:
 
-- Inspect real free space and storage breakdown via `hmSetting.getDiskInfo()`
-- Scan leftover `.del` files and orphaned app data directories (read-only until you explicitly confirm cleanup)
-- List installed mini-apps by size so you can uninstall large ones from WristDrop
-
-*(Some firmware versions restrict cross-directory `hmFS.readdir`, though disk usage on the home page always works.)*
+- Inspect real free space and segmented storage breakdown via `hmSetting.getDiskInfo()`
+- Run a deep leftover scan across `/storage`, `js_apps`, `js_apps/data`, `js_watchfaces`, `js_watchfaces/data`, `assets/temp_*.png`, and `tmp`/`log`/`cache` (only strictly allow-listed `.del`/`.tmp` files, verified orphaned app/watchface data, broken install shells, preview temp PNGs, and explicit log files can be removed after confirmation; system caches remain read-only)
+- Browse a read-only `/storage` top-level directory breakdown sorted by size (tap `js_apps` or `js_watchfaces` to jump straight to their rankings)
+- View installed mini-apps ranked by size with **app body vs. data** split (plus optional per-app data wipe without uninstalling) and a read-only **watchface size ranking**
 
 ## Limitations
 

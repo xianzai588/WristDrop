@@ -9,11 +9,11 @@ into `dist/wristdrop-storage.bin` matching zmake's exact Zepp OS 1.0 format:
 import json
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
-
-from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / "build"
@@ -23,6 +23,7 @@ OUT_BIN = DIST / "wristdrop-storage.bin"
 
 def generate_icon_tga_palette(dest: Path) -> None:
     """Draws a crisp 100x100 circular Band 7 icon and encodes as Dialog TGA-P (type 1)."""
+    from PIL import Image, ImageDraw
     scale = 4
     size = 100
     s = size * scale
@@ -117,7 +118,49 @@ def inject_and_check_js(src: Path, dest: Path, helper_code: str) -> None:
     subprocess.run(["node", "--check", str(dest)], check=True)
 
 
+def verify_bundle() -> None:
+    """Stdlib-only integrity & JS syntax verification for CI (no Pillow required)."""
+    if not OUT_BIN.is_file():
+        raise RuntimeError(f"Missing companion binary: {OUT_BIN}")
+
+    # 1) Syntax-check all source JS files
+    for src_js in sorted(ROOT.glob("*.js")) + sorted((ROOT / "utils").glob("*.js")) + sorted((ROOT / "page").glob("*.js")):
+        subprocess.run(["node", "--check", str(src_js)], check=True)
+
+    # 2) Verify built archive contents, manifest, LF line endings, and bundled JS syntax
+    with ZipFile(OUT_BIN, "r") as zf:
+        names = set(zf.namelist())
+        for req in ("app.json", "app.js", "assets/icon.png"):
+            if req not in names:
+                raise RuntimeError(f"{OUT_BIN.name} missing required entry: {req}")
+
+        manifest = json.loads(zf.read("app.json").decode("utf-8"))
+        pages = manifest.get("module", {}).get("page", {}).get("pages", [])
+        if not pages:
+            raise RuntimeError("app.json declares no pages")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            js_entries = ["app.js"] + [f"{p}.js" for p in pages]
+            for entry in js_entries:
+                if entry not in names:
+                    raise RuntimeError(f"{OUT_BIN.name} missing page script: {entry}")
+                raw = zf.read(entry)
+                if b"\r\n" in raw:
+                    raise RuntimeError(f"{entry} in {OUT_BIN.name} contains CRLF line endings")
+                tmp_file = td_path / entry
+                tmp_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp_file.write_bytes(raw)
+                subprocess.run(["node", "--check", str(tmp_file)], check=True)
+
+    print(f"Verified {OUT_BIN} ({OUT_BIN.stat().st_size} bytes, {len(pages)} pages)")
+
+
 def main() -> None:
+    if "--verify" in sys.argv[1:]:
+        verify_bundle()
+        return
+
     if BUILD.exists():
         shutil.rmtree(BUILD)
     DIST.mkdir(parents=True, exist_ok=True)
@@ -139,6 +182,7 @@ def main() -> None:
                 zf.write(file, rel)
 
     print(f"Built {OUT_BIN} ({OUT_BIN.stat().st_size} bytes)")
+    verify_bundle()
 
 
 if __name__ == "__main__":
