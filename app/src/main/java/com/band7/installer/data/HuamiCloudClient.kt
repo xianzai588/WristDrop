@@ -111,9 +111,12 @@ object HuamiCloudClient {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 }
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(form) }
-
-                val location = conn.getHeaderField("Location").orEmpty()
+                val location = try {
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(form) }
+                    conn.getHeaderField("Location").orEmpty()
+                } finally {
+                    conn.disconnect()
+                }
                 if (location.contains("error=401") || location.isBlank()) {
                     error("邮箱或密码不正确，请核对后重试")
                 }
@@ -162,11 +165,14 @@ object HuamiCloudClient {
             doOutput = true
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
         }
-        OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(form) }
-
-        val responseText = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            ?: error("登录服务无响应 (HTTP ${conn.responseCode})")
+        val responseText = try {
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(form) }
+            (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                ?: error("登录服务无响应 (HTTP ${conn.responseCode})")
+        } finally {
+            conn.disconnect()
+        }
 
         val json = JSONObject(responseText)
         if (json.optString("result") != "ok") {
@@ -190,34 +196,46 @@ object HuamiCloudClient {
                     readTimeout = 8_000
                     setRequestProperty("apptoken", appToken)
                 }
-                if (conn.responseCode !in 200..299) return@runCatching null
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                try {
+                    if (conn.responseCode !in 200..299) {
+                        conn.errorStream?.close()
+                        return@runCatching null
+                    }
+                    conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                } finally {
+                    conn.disconnect()
+                }
             }.getOrNull() ?: continue
 
             val items = runCatching { JSONObject(body).optJSONArray("items") }.getOrNull() ?: continue
             for (i in 0 until items.length()) {
                 val item = items.optJSONObject(i) ?: continue
-                val macRaw = item.optString("macAddress", item.optString("mac", ""))
+                val macRaw = item.optNonBlank("macAddress") ?: item.optNonBlank("mac") ?: continue
                 val mac = ByteUtils.normalizeMac(macRaw) ?: continue
 
-                val additionalRaw = item.optString("additionalInfo", "")
-                val additional = runCatching { JSONObject(additionalRaw) }.getOrNull()
-                val authKeyRaw = additional?.optString("auth_key")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: additional?.optString("authKey")?.takeIf { it.isNotBlank() }
-                    ?: item.optString("authKey", "").takeIf { it.isNotBlank() }
-                    ?: item.optString("auth_key", "")
+                val additionalRaw = item.optNonBlank("additionalInfo").orEmpty()
+                val additional = if (additionalRaw.isNotEmpty()) {
+                    runCatching { JSONObject(additionalRaw) }.getOrNull()
+                } else null
+                val authKeyRaw = additional?.optNonBlank("auth_key")
+                    ?: additional?.optNonBlank("authKey")
+                    ?: item.optNonBlank("authKey")
+                    ?: item.optNonBlank("auth_key")
+                    ?: continue
                 val authKey = ByteUtils.normalizeAuthKey(authKeyRaw) ?: continue
 
-                val model = additional?.optString("productName")?.takeIf { it.isNotBlank() }
-                    ?: additional?.optString("model")?.takeIf { it.isNotBlank() }
-                    ?: item.optString("deviceSource", "").takeIf { it.isNotBlank() }
-                val friendlyName = humanDeviceName(model, item.optString("deviceName", ""))
-                val isBand7 = friendlyName.contains("7") ||
-                    model in setOf("260", "261", "262", "263", "264") ||
-                    (model?.lowercase()?.contains("l66") == true) ||
-                    (model?.lowercase()?.contains("m2129") == true) ||
-                    (model?.lowercase()?.contains("m2130") == true)
+                val model = additional?.optNonBlank("productName")
+                    ?: additional?.optNonBlank("model")
+                    ?: item.optNonBlank("deviceSource")
+                val friendlyName = humanDeviceName(model, item.optNonBlank("deviceName").orEmpty())
+                val isPro = friendlyName.lowercase().contains("pro") || (model?.lowercase()?.contains("pro") == true)
+                val isBand7 = !isPro && (
+                    friendlyName.contains("7") ||
+                        model in setOf("260", "261", "262", "263", "264") ||
+                        (model?.lowercase()?.contains("l66") == true) ||
+                        (model?.lowercase()?.contains("m2129") == true) ||
+                        (model?.lowercase()?.contains("m2130") == true)
+                    )
 
                 result[mac] = CloudBandDevice(
                     name = friendlyName,
@@ -244,6 +262,11 @@ object HuamiCloudClient {
             }
         }
         return null
+    }
+
+    private fun JSONObject.optNonBlank(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key).takeIf { it.isNotBlank() }
     }
 
     private fun Map<String, String>.toFormBody(): String = entries.joinToString("&") { (k, v) ->

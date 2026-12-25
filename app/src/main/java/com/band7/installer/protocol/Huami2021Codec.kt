@@ -225,14 +225,22 @@ class Huami2021ChunkedDecoder(
             if (i + 6 > data.size) return null
             val plainLen = ByteUtils.readUint32Le(data, i)
             i += 4
-            currentPlainLength = plainLen
+            if (plainLen < 0 || plainLen > MAX_FRAME_BYTES) {
+                reset()
+                return null
+            }
             var expectedLen = plainLen
             if (encrypted) {
                 var encLen = plainLen + 8
                 val overflow = encLen % 16
                 if (overflow > 0) encLen += 16 - overflow
+                if (encLen < 0 || encLen > MAX_FRAME_BYTES + 32) {
+                    reset()
+                    return null
+                }
                 expectedLen = encLen
             }
+            currentPlainLength = plainLen
             currentEndpoint = ByteUtils.readUint16Le(data, i).toShort()
             i += 2
             buffer = ByteBuffer.allocate(expectedLen)
@@ -282,6 +290,8 @@ class Huami2021ChunkedDecoder(
     }
 
     companion object {
+        private const val MAX_FRAME_BYTES = 1024 * 1024
+
         fun buildAck(handle: Byte, count: Byte): ByteArray {
             return byteArrayOf(0x03, 0x00, 0x00, handle, count)
         }

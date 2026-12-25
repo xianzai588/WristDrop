@@ -2,6 +2,7 @@ package com.band7.installer.protocol
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 
 sealed class WatchfaceEvent {
     data class WatchfaceList(val idsHex: List<String>) : WatchfaceEvent()
@@ -60,7 +61,7 @@ object WatchfaceProtocol {
                 val list = ArrayList<String>(count)
                 repeat(count) {
                     val code = buf.int
-                    list.add(String.format("%08X", code))
+                    list.add(String.format(Locale.US, "%08X", code))
                 }
                 WatchfaceEvent.WatchfaceList(list)
             }
@@ -68,7 +69,7 @@ object WatchfaceProtocol {
             CMD_CURRENT_RET -> {
                 if (payload.size < 5) return WatchfaceEvent.Ignored
                 val code = ByteBuffer.wrap(payload, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                WatchfaceEvent.CurrentWatchface(String.format("%08X", code))
+                WatchfaceEvent.CurrentWatchface(String.format(Locale.US, "%08X", code))
             }
 
             CMD_SET_ACK -> {

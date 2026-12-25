@@ -29,6 +29,7 @@ import com.band7.installer.protocol.InstalledApp
 import com.band7.installer.protocol.InstalledType
 import com.band7.installer.protocol.PackageParser
 import com.band7.installer.protocol.ZeppOsAppsProtocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,8 +39,10 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 
@@ -47,7 +50,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     private val deviceStore = DeviceStore(application)
     private val appRegistry = AppRegistryStore(application)
     private val scanner = BleScanner(application)
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
 
     private val _uiState = MutableStateFlow(
         InstallerUiState(
@@ -106,7 +109,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         if (BlePermissions.hasAllPermissions(application)) {
             refreshBondedDevices()
         }
-        addLog(LogLevel.INFO, "SYS", "小米手环 7 安装器已启动（绑定 / 安装 / 卸载）")
+        addLog(LogLevel.INFO, "SYS", "腕落已启动（手环 / 安装 / 管理）")
     }
 
     fun onPermissionsUpdated() {
@@ -164,7 +167,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun addLog(level: LogLevel, tag: String, message: String) {
         val entry = LogEntry(
-            timestamp = timeFormat.format(Date()),
+            timestamp = LocalTime.now().format(timeFormatter),
             level = level,
             tag = tag,
             message = message
@@ -347,6 +350,12 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         stopScan()
+        lastRawAppsA0 = emptyList()
+        lastRawItems26 = emptyList()
+        lastWatchfaceIds = emptySet()
+        lastCurrentWatchfaceId = null
+        lastWatchfaceQuerySucceeded = false
+        lastDisplayItemsQuerySucceeded = false
         val updatedList = deviceStore.saveDevice(device.copy(lastUsedAt = System.currentTimeMillis()))
         _uiState.update {
             it.copy(
@@ -443,8 +452,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             val resolver = getApplication<Application>().contentResolver
             val entries = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("无法读取日志文件")
+                    val bytes = resolver.openInputStream(uri)?.use {
+                        readBytesLimited(it, MAX_LOG_FILE_BYTES, "日志文件超过 32 MB，请选择导出的手环诊断日志")
+                    } ?: error("无法读取日志文件")
                     AuthKeyLogParser.parseBytes(bytes)
                 }
             }
@@ -472,8 +482,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             val fileName = withContext(Dispatchers.IO) { queryDisplayName(uri) ?: "package.bin" }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                        ?: error("无法读取所选文件")
+                    val bytes = resolver.openInputStream(uri)?.use {
+                        readBytesLimited(it, MAX_PACKAGE_FILE_BYTES, "文件超过 32 MB，可能不是小米手环 7 的安装包")
+                    } ?: error("无法读取所选文件")
                     PackageParser.parse(fileName, bytes).getOrThrow()
                 }
             }
@@ -512,7 +523,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         if (state.connectionState != ConnectionState.READY) {
-            showToast("请先在「绑定」页连接并认证小米手环 7")
+            showToast("请先在「手环」页连接并认证小米手环 7")
             return
         }
         val mode = state.selectedMode
@@ -533,23 +544,27 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 )
             }
-            val result = bleClient.installPackage(
-                pkg = pkg,
-                mode = mode,
-                onProgress = { sent, total, speed, stage ->
-                    _uiState.update {
-                        it.copy(
-                            installProgress = InstallProgress(
-                                isActive = true,
-                                bytesSent = sent,
-                                totalBytes = total,
-                                speedBytesPerSec = speed,
-                                stageText = stage
+            val result = try {
+                bleClient.installPackage(
+                    pkg = pkg,
+                    mode = mode,
+                    onProgress = { sent, total, speed, stage ->
+                        _uiState.update {
+                            it.copy(
+                                installProgress = InstallProgress(
+                                    isActive = true,
+                                    bytesSent = sent,
+                                    totalBytes = total,
+                                    speedBytesPerSec = speed,
+                                    stageText = stage
+                                )
                             )
-                        )
+                        }
                     }
-                }
-            )
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            }
             result.onSuccess {
                 // Save to local install history (skip firmware)
                 var savedRecordId: String? = null
@@ -590,7 +605,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                             isActive = false,
                             bytesSent = pkg.sizeBytes,
                             totalBytes = pkg.sizeBytes,
-                            stageText = "安装成功！已记录到「卸载」页",
+                            stageText = "安装成功！已记录到「管理」页",
                             isCompleted = true
                         )
                     )
@@ -644,9 +659,10 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun loadInstalledApps() {
         if (_uiState.value.connectionState != ConnectionState.READY) {
-            showToast("请先在「绑定」页连接小米手环 7")
+            showToast("请先在「手环」页连接小米手环 7")
             return
         }
+        if (_uiState.value.isLoadingApps) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingApps = true, appsStatusHint = "正在读取并区分小程序与表盘...") }
             bleClient.requestInstalledApps()
@@ -757,7 +773,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun uninstallApp(appIdInt: Int, appIdHex: String) {
         if (_uiState.value.connectionState != ConnectionState.READY) {
-            showToast("请先在「绑定」页连接小米手环 7")
+            showToast("请先在「手环」页连接小米手环 7")
             return
         }
         viewModelScope.launch {
@@ -780,11 +796,29 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun readBytesLimited(stream: InputStream, maxBytes: Int, tooLargeMessage: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException(tooLargeMessage)
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun queryDisplayName(uri: Uri): String? {
         val resolver = getApplication<Application>().contentResolver
-        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) cursor.getString(0) else null
-        }
+        return runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
     }
 
     override fun onCleared() {
@@ -795,5 +829,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     companion object {
         private const val MAX_LOGS = 400
+        private const val MAX_PACKAGE_FILE_BYTES = 32 * 1024 * 1024
+        private const val MAX_LOG_FILE_BYTES = 32 * 1024 * 1024
     }
 }

@@ -23,7 +23,7 @@ data class LocalAppRecord(
 
 /**
  * Stores local install history, custom app notes, and cached icon previews
- * so users always see recognizable app names & icons in the Uninstall tab.
+ * so users always see recognizable app names & icons in the Manage tab.
  */
 class AppRegistryStore(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -50,17 +50,17 @@ class AppRegistryStore(private val context: Context) {
                     add(
                         LocalAppRecord(
                             id = o.getString("id"),
-                            name = o.optString("name", o.optString("fileName", "未命名应用")),
-                            fileName = o.optString("fileName", ""),
-                            description = o.optString("description", "").takeIf { it.isNotBlank() },
-                            author = o.optString("author", "").takeIf { it.isNotBlank() },
-                            kindLabel = o.optString("kindLabel", "").takeIf { it.isNotBlank() },
-                            appIdHex = o.optString("appIdHex", "").takeIf { it.isNotBlank() },
-                            version = o.optString("version", "").takeIf { it.isNotBlank() },
+                            name = o.optNonBlank("name") ?: o.optNonBlank("fileName") ?: "未命名应用",
+                            fileName = o.optNonBlank("fileName").orEmpty(),
+                            description = o.optNonBlank("description"),
+                            author = o.optNonBlank("author"),
+                            kindLabel = o.optNonBlank("kindLabel"),
+                            appIdHex = o.optNonBlank("appIdHex"),
+                            version = o.optNonBlank("version"),
                             sizeBytes = o.optInt("sizeBytes", 0),
                             modeByte = o.optInt("modeByte", 0x08),
-                            iconPath = o.optString("iconPath", "").takeIf { it.isNotBlank() },
-                            previewPath = o.optString("previewPath", "").takeIf { it.isNotBlank() },
+                            iconPath = o.optNonBlank("iconPath"),
+                            previewPath = o.optNonBlank("previewPath"),
                             installedAt = o.optLong("installedAt", 0L)
                         )
                     )
@@ -164,6 +164,31 @@ class AppRegistryStore(private val context: Context) {
             )
         }
         prefs.edit().putString(KEY_RECORDS, arr.toString()).apply()
+        cleanupUnusedIcons(records)
+    }
+
+    private fun cleanupUnusedIcons(records: List<LocalAppRecord>) {
+        runCatching {
+            val activePaths = buildSet {
+                for (r in records) {
+                    r.iconPath?.let { add(File(it).absolutePath) }
+                    r.previewPath?.let { add(File(it).absolutePath) }
+                }
+            }
+            iconDir.listFiles()?.forEach { file ->
+                if (file.isFile &&
+                    file.absolutePath !in activePaths &&
+                    System.currentTimeMillis() - file.lastModified() > 5_000L
+                ) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private fun JSONObject.optNonBlank(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key).takeIf { it.isNotBlank() }
     }
 
     companion object {

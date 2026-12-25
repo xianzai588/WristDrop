@@ -22,7 +22,7 @@ object DisplayItemsProtocol {
             val idAscii = String(payload, base, 8, Charsets.US_ASCII).trim().uppercase()
             val idLong = idAscii.toLongOrNull(16) ?: continue
             val idInt = idLong.toInt()
-            val idHex = String.format("%08X", idInt)
+            val idHex = String.format(java.util.Locale.US, "%08X", idInt)
             val isSystem = Band7SystemApps.isSystemApp(idHex)
             result.add(
                 InstalledApp(

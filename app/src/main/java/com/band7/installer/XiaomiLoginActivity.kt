@@ -189,7 +189,7 @@ class XiaomiLoginActivity : ComponentActivity() {
                 cacheMode = WebSettings.LOAD_DEFAULT
                 javaScriptCanOpenWindowsAutomatically = false
                 setSupportMultipleWindows(false)
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     isAlgorithmicDarkeningAllowed = false
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -208,12 +208,7 @@ class XiaomiLoginActivity : ComponentActivity() {
                     progressBar.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
                 }
 
-                override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
-                    if (msg?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                        statusBanner?.text = "页面脚本异常（可点右上角「浏览器登录」）：${msg.message().take(60)}"
-                    }
-                    return true
-                }
+                override fun onConsoleMessage(msg: ConsoleMessage?): Boolean = true
             }
             webViewClient = object : WebViewClient() {
                 private fun maybeFinish(url: String?): Boolean {
@@ -288,7 +283,12 @@ class XiaomiLoginActivity : ComponentActivity() {
 
     private fun tryHandleClipboard(showToastIfMissing: Boolean) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+        val clip = cm?.primaryClip
+        val text = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+        } else {
+            ""
+        }
         if (text.contains(HuamiCloudClient.OAUTH_REDIRECT_PREFIX)) {
             pasteInput?.setText(text)
             if (tryFinishWithUrlOrCode(text)) return

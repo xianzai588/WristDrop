@@ -88,9 +88,13 @@ fun LogScreen(
                     val text = filtered.joinToString("\n") {
                         "[${it.timestamp}] ${it.level.name}/${it.tag}: ${it.message}"
                     }
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Band7Logs", text))
-                    Toast.makeText(context, "已复制 ${filtered.size} 条日志", Toast.LENGTH_SHORT).show()
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("WristDropLogs", text))
+                        Toast.makeText(context, "已复制 ${filtered.size} 条日志", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
+                    }
                 }
             ) {
                 Icon(Icons.Rounded.ContentCopy, contentDescription = "复制日志")

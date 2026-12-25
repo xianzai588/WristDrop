@@ -144,7 +144,7 @@ object TransferProtocol {
             status == HuamiConstants.ERR_AUTH_REQUIRED ->
                 "手环要求重新进行 AuthKey 身份认证 (0x03)"
             else ->
-                "手环返回错误: 指令 0x${"%02X".format(opcodeInt)}, 状态 0x${"%02X".format(statusInt)}"
+                "手环返回错误: 指令 0x${String.format(java.util.Locale.US, "%02X", opcodeInt)}, 状态 0x${String.format(java.util.Locale.US, "%02X", statusInt)}"
         }
         return ControlEvent.Error(opcodeInt, statusInt, message)
     }

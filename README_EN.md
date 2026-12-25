@@ -30,13 +30,13 @@ No login or AuthKey extraction is required for normal use. An optional standalon
 
 Many third-party installers run a fresh `0x0082` ECDH handshake over the shared BLE link, replacing the session key held by Mi Fitness / Zepp Life. Because the link never drops, the official app still shows battery level while settings and XiaoAI silently stop working.
 
-WristDrop probes the existing session via `0xD2` first (retrying once after `400ms`), skips `0x0082` when already authenticated, only ACKs `0017` frames for its own active endpoints, and never turns off remote CCCD notifications on disconnect. Scanning is restricted strictly to Band 7 signatures (`260`/`261` NFC, `262`/`263` Standard).
+WristDrop probes the existing session via `0xD2` first (retrying once after `400ms`), skips `0x0082` when already authenticated, only ACKs `0017` frames for its own active endpoints, and never turns off remote CCCD notifications on disconnect. Scanning filters to Huami BLE identifiers (`0xFEE0` / `0x0157`) and Band 7 names while excluding earbuds, watches, Band 7 Pro, and other generations (cloud/name mapping covers `260`/`261` NFC and `262`/`263` Standard).
 
 ## Preview & management
 
-- Decodes both standard PNG/JPG/WebP and Zepp OS proprietary TGA assets (`TGA-P`, `TGA-RLP`, `TGA-16`, `TGA-32`, `SOMH` width crop, plus nested `device.zip`) and renders previews inside a Band 7 screen bezel before flashing.
+- Decodes standard PNG/JPG/WebP/GIF assets (with dimension parsing) and Zepp OS proprietary TGA assets (`TGA-P`, `TGA-RLP`, `TGA-16`, `TGA-32`, `SOMH` width crop, plus nested `device.zip`), skipping blank/AOD/mask layers and rendering previews inside a Band 7 screen bezel before flashing.
 - Caches icons and previews locally for the Manage tab (with pull-to-refresh). Older third-party items can be tagged and renamed manually.
-- In standalone mode, queries the active watchface over `0x0023` and displays it on the Home screen.
+- In standalone mode, queries the active watchface over `0x0023` (displaying it on the Home screen) and lets you switch installed watchfaces.
 
 ## Limitations
 

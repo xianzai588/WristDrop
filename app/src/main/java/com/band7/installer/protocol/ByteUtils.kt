@@ -1,5 +1,6 @@
 package com.band7.installer.protocol
 
+import java.util.Locale
 import java.util.zip.CRC32
 
 object ByteUtils {
@@ -113,8 +114,8 @@ object ByteUtils {
     fun formatSize(bytes: Long): String {
         return when {
             bytes < 1024L -> "$bytes B"
-            bytes < 1024L * 1024L -> String.format("%.1f KB", bytes / 1024.0)
-            else -> String.format("%.2f MB", bytes / (1024.0 * 1024.0))
+            bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+            else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
         }
     }
 }

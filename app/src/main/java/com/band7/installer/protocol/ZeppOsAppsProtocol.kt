@@ -2,6 +2,7 @@ package com.band7.installer.protocol
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 
 enum class InstalledType {
     APP,
@@ -81,19 +82,22 @@ object ZeppOsAppsProtocol {
      */
     fun parseAppIdInput(raw: String, forceHex: Boolean = false): Int? {
         val trimmed = raw.trim().replace(" ", "")
-        if (trimmed.isEmpty()) return null
+        if (trimmed.isEmpty() || trimmed.startsWith("-")) return null
         return try {
-            when {
+            val parsedLong = when {
                 trimmed.startsWith("0x", ignoreCase = true) -> {
-                    trimmed.substring(2).toLong(16).toInt()
+                    val body = trimmed.substring(2)
+                    if (body.isEmpty()) return null
+                    body.toLong(16)
                 }
                 forceHex || trimmed.any { it in 'a'..'f' || it in 'A'..'F' } -> {
-                    trimmed.toLong(16).toInt()
+                    trimmed.toLong(16)
                 }
                 else -> {
-                    trimmed.toLong(10).toInt()
+                    trimmed.toLong(10)
                 }
             }
+            if (parsedLong !in 0L..0xFFFFFFFFL) null else parsedLong.toInt()
         } catch (_: Exception) {
             null
         }
@@ -138,7 +142,7 @@ object ZeppOsAppsProtocol {
             if (parts.size != 2) continue
             val idLong = parts[0].trim().toLongOrNull(16) ?: continue
             val id = idLong.toInt()
-            val idHex = String.format("%08X", id)
+            val idHex = String.format(Locale.US, "%08X", id)
             result.add(
                 InstalledApp(
                     appIdHex = idHex,

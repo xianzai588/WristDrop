@@ -28,9 +28,11 @@ import com.band7.installer.protocol.TransferProtocol
 import com.band7.installer.protocol.WatchfaceEvent
 import com.band7.installer.protocol.WatchfaceProtocol
 import com.band7.installer.protocol.ZeppOsAppsProtocol
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -39,7 +41,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Native Android BLE client for Xiaomi Smart Band 7 (Huami 2021 + Zepp OS transfer protocol).
@@ -70,20 +74,36 @@ class BleClient(
     private var charFwControl: BluetoothGattCharacteristic? = null
     private var charFwData: BluetoothGattCharacteristic? = null
 
+    @Volatile
     private var connectDeferred: CompletableDeferred<Unit>? = null
+    @Volatile
     private var servicesDeferred: CompletableDeferred<Unit>? = null
+    @Volatile
     private var mtuDeferred: CompletableDeferred<Int>? = null
+    @Volatile
     private var writeDeferred: CompletableDeferred<Int>? = null
+    @Volatile
     private var descriptorDeferred: CompletableDeferred<Int>? = null
+    @Volatile
     private var readDeferred: CompletableDeferred<ByteArray?>? = null
 
+    @Volatile
     private var authResultDeferred: CompletableDeferred<Result<Unit>>? = null
+    @Volatile
     private var fwControlChannel: Channel<ByteArray>? = null
+    @Volatile
     private var appsListDeferred: CompletableDeferred<List<InstalledApp>>? = null
+    @Volatile
     private var displayItemsDeferred: CompletableDeferred<List<InstalledApp>>? = null
+    @Volatile
     private var watchfaceListDeferred: CompletableDeferred<List<String>>? = null
+    @Volatile
     private var currentWatchfaceDeferred: CompletableDeferred<String?>? = null
+    @Volatile
     private var deleteAckDeferred: CompletableDeferred<AppsEvent.DeleteAck>? = null
+
+    private var watchfaceSetTimeoutJob: Job? = null
+    private val connectionGeneration = AtomicInteger(0)
 
     @Volatile
     private var appsServiceEncrypted: Boolean = false
@@ -139,20 +159,8 @@ class BleClient(
                     updateAuthMode(AuthMode.NONE)
                     encoder.reset()
                     decoder.reset()
-                    val ex = IllegalStateException("手环连接已断开 (status=$status)")
-                    connectDeferred?.completeExceptionally(ex)
-                    servicesDeferred?.completeExceptionally(ex)
-                    mtuDeferred?.complete(currentMtu)
-                    writeDeferred?.completeExceptionally(ex)
-                    descriptorDeferred?.completeExceptionally(ex)
-                    readDeferred?.complete(null)
-                    authResultDeferred?.complete(Result.failure(ex))
-                    fwControlChannel?.close(ex)
-                    appsListDeferred?.completeExceptionally(ex)
-                    displayItemsDeferred?.completeExceptionally(ex)
-                    watchfaceListDeferred?.completeExceptionally(ex)
-                    currentWatchfaceDeferred?.completeExceptionally(ex)
-                    deleteAckDeferred?.completeExceptionally(ex)
+                    appsServiceEncrypted = false
+                    failPendingOperations(IllegalStateException("手环连接已断开 (status=$status)"))
                     onStateChanged(ConnectionState.DISCONNECTED, "连接已断开 (status=$status)")
                 }
             }
@@ -355,7 +363,8 @@ class BleClient(
         allowStandaloneAuth: Boolean = false
     ): Result<Pair<DeviceInfo, AuthMode>> {
         disconnect()
-        return runCatching {
+        val myGen = connectionGeneration.incrementAndGet()
+        return try {
             val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
                 ?: error("系统不支持蓝牙服务")
             val adapter = manager.adapter ?: error("无法获取蓝牙适配器")
@@ -367,6 +376,7 @@ class BleClient(
 
             auth = if (cleanKey.isNotEmpty()) Huami2021Auth(cleanKey) else null
             currentAllowStandaloneAuth = allowStandaloneAuth
+            appsServiceEncrypted = false
             updateAuthMode(AuthMode.NONE)
             authNotifyEnabled = false
             watchfaceSetPending = false
@@ -383,14 +393,22 @@ class BleClient(
             val connD = CompletableDeferred<Unit>()
             connectDeferred = connD
             gatt = device.connectGatt(context, false, gattCallback, android.bluetooth.BluetoothDevice.TRANSPORT_LE)
-            withTimeout(15_000) { connD.await() }
+            try {
+                withTimeout(15_000) { connD.await() }
+            } finally {
+                if (connectDeferred === connD) connectDeferred = null
+            }
 
             onStateChanged(ConnectionState.NEGOTIATING, "正在发现 GATT 服务...")
             val svcD = CompletableDeferred<Unit>()
             servicesDeferred = svcD
             val g = gatt ?: error("GATT 未初始化")
             if (!g.discoverServices()) error("启动服务发现失败")
-            withTimeout(12_000) { svcD.await() }
+            try {
+                withTimeout(12_000) { svcD.await() }
+            } finally {
+                if (servicesDeferred === svcD) servicesDeferred = null
+            }
 
             // Cache required characteristics
             val mibandSvc = g.getService(HuamiConstants.UUID_SERVICE_MIBAND)
@@ -409,8 +427,12 @@ class BleClient(
                 onStateChanged(ConnectionState.NEGOTIATING, "正在协商高 MTU (${HuamiConstants.TARGET_MTU})...")
                 val mD = CompletableDeferred<Int>()
                 mtuDeferred = mD
-                if (g.requestMtu(HuamiConstants.TARGET_MTU)) {
-                    currentMtu = withTimeoutOrNull(4_000) { mD.await() } ?: HuamiConstants.DEFAULT_MTU
+                try {
+                    if (g.requestMtu(HuamiConstants.TARGET_MTU)) {
+                        currentMtu = withTimeoutOrNull(4_000) { mD.await() } ?: HuamiConstants.DEFAULT_MTU
+                    }
+                } finally {
+                    if (mtuDeferred === mD) mtuDeferred = null
                 }
             }
             currentInfo = currentInfo.copy(mtu = currentMtu)
@@ -448,17 +470,25 @@ class BleClient(
             // Read basic device metadata (non-fatal if any field fails)
             readDeviceInfo()
 
+            if (connectionGeneration.get() != myGen) {
+                throw CancellationException("连接已被新操作取代")
+            }
             val readyMsg = if (currentAuthMode == AuthMode.AUTH_KEY) {
                 "已连接（独立模式）"
             } else {
                 "已连接 · 不影响官方设置和小爱"
             }
             onStateChanged(ConnectionState.READY, readyMsg)
-            currentInfo to currentAuthMode
-        }.onFailure { err ->
-            onLog(LogLevel.ERROR, "CONN", err.message ?: "连接失败")
-            onStateChanged(ConnectionState.ERROR, err.message ?: "连接失败")
-            disconnectInternal()
+            Result.success(currentInfo to currentAuthMode)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            if (connectionGeneration.get() == myGen) {
+                onLog(LogLevel.ERROR, "CONN", err.message ?: "连接失败")
+                onStateChanged(ConnectionState.ERROR, err.message ?: "连接失败")
+                disconnectInternal()
+            }
+            Result.failure(err)
         }
     }
 
@@ -477,10 +507,12 @@ class BleClient(
                 is TransferProtocol.ControlEvent.Error -> false
                 else -> false
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             false
         } finally {
-            fwControlChannel = null
+            if (fwControlChannel === ch) fwControlChannel = null
         }
     }
 
@@ -512,7 +544,7 @@ class BleClient(
             result.getOrThrow()
             updateAuthMode(AuthMode.AUTH_KEY)
         } finally {
-            authResultDeferred = null
+            if (authResultDeferred === resultD) authResultDeferred = null
         }
     }
 
@@ -578,7 +610,7 @@ class BleClient(
         val channel = Channel<ByteArray>(Channel.BUFFERED)
         fwControlChannel = channel
 
-        return runCatching {
+        return try {
             onStateChanged(ConnectionState.INSTALLING, "正在准备传输 (${mode.shortLabel})...")
             onProgress(0, totalSize, 0f, "正在读取手环传输参数 (0xD0)...")
 
@@ -608,6 +640,9 @@ class BleClient(
                     } else {
                         error("等待手环${transferStage.label}超时（已等待 ${timeoutMs / 1000} 秒），请先查看手环是否已完成安装")
                     }
+                if (cancelInstallRequested) {
+                    error("用户已取消安装")
+                }
 
                 when (val evt = TransferProtocol.parseControlNotification(rawResp)) {
                     is TransferProtocol.ControlEvent.ParametersReady -> {
@@ -655,12 +690,14 @@ class BleClient(
                         val speed = offset / elapsedSec
 
                         if (offset >= totalSize) {
-                            transferStage = TransferProtocol.TransferStage.VERIFY_D5
-                            onProgress(totalSize, totalSize, speed, "数据传输完成，正在校验 (0xD5)...")
-                            onLog(LogLevel.TX, "1531", "D5 (传输完成)")
-                            writeCharacteristic(charFwControl!!, TransferProtocol.buildCompleteTransfer(), withResponse = true)
-                        } else {
-                            if (now - lastProgressMs >= 120 || offset == totalSize) {
+                            if (transferStage == TransferProtocol.TransferStage.TRANSFER) {
+                                transferStage = TransferProtocol.TransferStage.VERIFY_D5
+                                onProgress(totalSize, totalSize, speed, "数据传输完成，正在校验 (0xD5)...")
+                                onLog(LogLevel.TX, "1531", "D5 (传输完成)")
+                                writeCharacteristic(charFwControl!!, TransferProtocol.buildCompleteTransfer(), withResponse = true)
+                            }
+                        } else if (transferStage == TransferProtocol.TransferStage.TRANSFER) {
+                            if (now - lastProgressMs >= 120) {
                                 lastProgressMs = now
                                 onProgress(offset, totalSize, speed, "正在写入数据...")
                             }
@@ -726,13 +763,17 @@ class BleClient(
             }
 
             onStateChanged(ConnectionState.READY, "安装成功，已就绪")
-        }.onFailure { err ->
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             onLog(LogLevel.ERROR, "INST", err.message ?: "安装失败")
             if (isAuthenticated && gatt != null) {
                 onStateChanged(ConnectionState.READY, "安装失败: ${err.message}")
             }
-        }.also {
-            fwControlChannel = null
+            Result.failure(err)
+        } finally {
+            if (fwControlChannel === channel) fwControlChannel = null
             cancelInstallRequested = false
         }
     }
@@ -766,9 +807,9 @@ class BleClient(
 
     suspend fun queryCurrentWatchface(): String? {
         if (!isAuthenticated || gatt == null || currentAuthMode != AuthMode.AUTH_KEY) return null
-        return runCatching {
+        val curWfD = CompletableDeferred<String?>()
+        return try {
             ensureAuthNotifyEnabled()
-            val curWfD = CompletableDeferred<String?>()
             currentWatchfaceDeferred = curWfD
             onLog(LogLevel.TX, "WF", "查询当前使用表盘 (0x0023)")
             sendChunked(
@@ -777,19 +818,27 @@ class BleClient(
                 encrypt = true
             )
             withTimeoutOrNull(3_000) { curWfD.await() }
-        }.getOrNull().also {
-            currentWatchfaceDeferred = null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (currentWatchfaceDeferred === curWfD) currentWatchfaceDeferred = null
         }
     }
 
     suspend fun requestInstalledApps(): Result<BandInventory> {
         if (!isAuthenticated || gatt == null) {
-            return Result.failure(IllegalStateException("请先在「绑定」页连接并认证手环"))
+            return Result.failure(IllegalStateException("请先在「手环」页连接并认证手环"))
         }
-        return runCatching {
+        val appsD = CompletableDeferred<List<InstalledApp>>()
+        var wfListD: CompletableDeferred<List<String>>? = null
+        var wfPlainD: CompletableDeferred<List<String>>? = null
+        var curWfD: CompletableDeferred<String?>? = null
+        var dispD: CompletableDeferred<List<InstalledApp>>? = null
+        return try {
             ensureAuthNotifyEnabled()
             // 1. Query 0x00A0 (all apps + watchfaces mixed, plaintext by default)
-            val appsD = CompletableDeferred<List<InstalledApp>>()
             appsListDeferred = appsD
             onLog(LogLevel.TX, "APPS", "请求应用与表盘列表 (0x00A0, enc=$appsServiceEncrypted)")
             runCatching {
@@ -806,8 +855,9 @@ class BleClient(
             var currentWfId: String? = null
             var wfSucceeded = false
             if (currentAuthMode == AuthMode.AUTH_KEY) {
-                val wfListD = CompletableDeferred<List<String>>()
-                watchfaceListDeferred = wfListD
+                val listD = CompletableDeferred<List<String>>()
+                wfListD = listD
+                watchfaceListDeferred = listD
                 onLog(LogLevel.TX, "WF", "请求表盘列表 (0x0023, enc=true)")
                 runCatching {
                     sendChunked(
@@ -816,11 +866,12 @@ class BleClient(
                         encrypt = true
                     )
                 }
-                var wfList = withTimeoutOrNull(3_000) { wfListD.await() }
+                var wfList = withTimeoutOrNull(3_000) { listD.await() }
                 if (wfList == null) {
                     // Fallback: try plaintext in case Band 7 OS 2.2.x expects unencrypted 0x0023
-                    val wfPlainD = CompletableDeferred<List<String>>()
-                    watchfaceListDeferred = wfPlainD
+                    val plainD = CompletableDeferred<List<String>>()
+                    wfPlainD = plainD
+                    watchfaceListDeferred = plainD
                     onLog(LogLevel.TX, "WF", "0x0023 加密查询无响应，尝试明文重试...")
                     runCatching {
                         sendChunked(
@@ -829,7 +880,7 @@ class BleClient(
                             encrypt = false
                         )
                     }
-                    wfList = withTimeoutOrNull(2_500) { wfPlainD.await() }
+                    wfList = withTimeoutOrNull(2_500) { plainD.await() }
                 }
                 if (wfList != null) {
                     wfIds = wfList.toSet()
@@ -838,8 +889,9 @@ class BleClient(
                     onLog(LogLevel.WARN, "WF", "0x0023 未响应，将改用 0x0026 应用菜单差集区分表盘与小程序")
                 }
 
-                val curWfD = CompletableDeferred<String?>()
-                currentWatchfaceDeferred = curWfD
+                val curD = CompletableDeferred<String?>()
+                curWfD = curD
+                currentWatchfaceDeferred = curD
                 onLog(LogLevel.TX, "WF", "查询当前使用表盘 (0x0023)")
                 runCatching {
                     sendChunked(
@@ -848,7 +900,7 @@ class BleClient(
                         encrypt = true
                     )
                 }
-                currentWfId = withTimeoutOrNull(3_000) { curWfD.await() }
+                currentWfId = withTimeoutOrNull(3_000) { curD.await() }
             } else {
                 onLog(LogLevel.INFO, "WF", "共存/免密模式跳过加密端点 0x0023 / 0x0026，避免覆盖官方 App 会话")
             }
@@ -856,8 +908,9 @@ class BleClient(
             // 3. Query 0x0026 display items (encrypted, apps drawer only)
             var displaySucceeded = false
             val itemsFrom26 = if (currentAuthMode == AuthMode.AUTH_KEY) {
-                val dispD = CompletableDeferred<List<InstalledApp>>()
-                displayItemsDeferred = dispD
+                val d = CompletableDeferred<List<InstalledApp>>()
+                dispD = d
+                displayItemsDeferred = d
                 onLog(LogLevel.TX, "DISP", "请求显示列表 (0x0026, enc=true)")
                 runCatching {
                     sendChunked(
@@ -866,7 +919,7 @@ class BleClient(
                         encrypt = true
                     )
                 }
-                val res = withTimeoutOrNull(4_500) { dispD.await() }
+                val res = withTimeoutOrNull(4_500) { d.await() }
                 if (res != null) {
                     displaySucceeded = true
                     res
@@ -877,19 +930,27 @@ class BleClient(
                 emptyList()
             }
 
-            BandInventory(
-                appsFromA0 = appsFromA0,
-                itemsFrom26 = itemsFrom26,
-                watchfaceIds = wfIds,
-                currentWatchfaceId = currentWfId,
-                watchfaceQuerySucceeded = wfSucceeded,
-                displayItemsQuerySucceeded = displaySucceeded
+            Result.success(
+                BandInventory(
+                    appsFromA0 = appsFromA0,
+                    itemsFrom26 = itemsFrom26,
+                    watchfaceIds = wfIds,
+                    currentWatchfaceId = currentWfId,
+                    watchfaceQuerySucceeded = wfSucceeded,
+                    displayItemsQuerySucceeded = displaySucceeded
+                )
             )
-        }.also {
-            appsListDeferred = null
-            displayItemsDeferred = null
-            watchfaceListDeferred = null
-            currentWatchfaceDeferred = null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        } finally {
+            if (appsListDeferred === appsD) appsListDeferred = null
+            if (displayItemsDeferred === dispD) displayItemsDeferred = null
+            if (watchfaceListDeferred === wfListD || watchfaceListDeferred === wfPlainD) {
+                watchfaceListDeferred = null
+            }
+            if (currentWatchfaceDeferred === curWfD) currentWatchfaceDeferred = null
         }
     }
 
@@ -903,14 +964,15 @@ class BleClient(
         return runCatching {
             ensureAuthNotifyEnabled()
             watchfaceSetPending = true
-            onLog(LogLevel.TX, "WF", "切换当前表盘: 0x${"%08X".format(watchfaceIdInt)}")
+            onLog(LogLevel.TX, "WF", "切换当前表盘: 0x${String.format(Locale.US, "%08X", watchfaceIdInt)}")
             sendChunked(
                 HuamiConstants.ENDPOINT_WATCHFACES,
                 WatchfaceProtocol.buildSetWatchface(watchfaceIdInt),
                 encrypt = true
             )
             // Keep ACK window open briefly for SetAck, then close it
-            scope.launch {
+            watchfaceSetTimeoutJob?.cancel()
+            watchfaceSetTimeoutJob = scope.launch {
                 delay(2_500)
                 watchfaceSetPending = false
             }
@@ -923,12 +985,12 @@ class BleClient(
      */
     suspend fun deleteInstalledApp(appIdInt: Int): Result<Boolean> {
         if (!isAuthenticated || gatt == null) {
-            return Result.failure(IllegalStateException("请先在「绑定」页连接并认证手环"))
+            return Result.failure(IllegalStateException("请先在「手环」页连接并认证手环"))
         }
-        val hex = String.format("%08X", appIdInt)
-        return runCatching {
+        val hex = String.format(Locale.US, "%08X", appIdInt)
+        val ackD = CompletableDeferred<AppsEvent.DeleteAck>()
+        return try {
             ensureAuthNotifyEnabled()
-            val ackD = CompletableDeferred<AppsEvent.DeleteAck>()
             deleteAckDeferred = ackD
             onLog(LogLevel.TX, "APPS", "发送卸载命令 (0x00A0, enc=$appsServiceEncrypted): 0x$hex")
             sendChunked(
@@ -939,15 +1001,19 @@ class BleClient(
             val ack = withTimeoutOrNull(4_000) { ackD.await() }
             if (ack != null) {
                 if (ack.status != 0 && ack.status != 1) {
-                    error("手环返回卸载失败状态 (0x${"%02X".format(ack.status)})")
+                    error("手环返回卸载失败状态 (0x${String.format(Locale.US, "%02X", ack.status)})")
                 }
-                true
+                Result.success(true)
             } else {
                 onLog(LogLevel.WARN, "APPS", "未收到显式卸载回执，部分手环 7 固件会静默执行卸载")
-                false
+                Result.success(false)
             }
-        }.also {
-            deleteAckDeferred = null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        } finally {
+            if (deleteAckDeferred === ackD) deleteAckDeferred = null
         }
     }
 
@@ -1002,10 +1068,14 @@ class BleClient(
                 g.writeCharacteristic(char)
             }
             if (!started) {
-                writeDeferred = null
+                if (writeDeferred === d) writeDeferred = null
                 error("BLE 写入请求被系统拒绝 (${char.uuid.toString().substring(4, 8)})")
             }
-            val status = withTimeout(5_000) { d.await() }
+            val status = try {
+                withTimeout(5_000) { d.await() }
+            } finally {
+                if (writeDeferred === d) writeDeferred = null
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 error("BLE 写入失败 (status=$status)")
             }
@@ -1035,10 +1105,14 @@ class BleClient(
                 g.writeDescriptor(cccd)
             }
             if (!started) {
-                descriptorDeferred = null
+                if (descriptorDeferred === d) descriptorDeferred = null
                 error("写入 CCCD 失败")
             }
-            val status = withTimeout(5_000) { d.await() }
+            val status = try {
+                withTimeout(5_000) { d.await() }
+            } finally {
+                if (descriptorDeferred === d) descriptorDeferred = null
+            }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 error("CCCD 确认失败 (status=$status)")
             }
@@ -1052,8 +1126,15 @@ class BleClient(
                 val g = gatt ?: return null
                 val d = CompletableDeferred<ByteArray?>()
                 readDeferred = d
-                if (!g.readCharacteristic(char)) return null
-                withTimeoutOrNull(3_000) { d.await() }
+                if (!g.readCharacteristic(char)) {
+                    if (readDeferred === d) readDeferred = null
+                    return null
+                }
+                try {
+                    withTimeoutOrNull(3_000) { d.await() }
+                } finally {
+                    if (readDeferred === d) readDeferred = null
+                }
             }
         }.getOrNull()
     }
@@ -1064,11 +1145,34 @@ class BleClient(
         onStateChanged(ConnectionState.DISCONNECTED, "已断开连接")
     }
 
+    private fun failPendingOperations(ex: Throwable) {
+        connectDeferred?.completeExceptionally(ex); connectDeferred = null
+        servicesDeferred?.completeExceptionally(ex); servicesDeferred = null
+        mtuDeferred?.complete(currentMtu); mtuDeferred = null
+        writeDeferred?.completeExceptionally(ex); writeDeferred = null
+        descriptorDeferred?.completeExceptionally(ex); descriptorDeferred = null
+        readDeferred?.complete(null); readDeferred = null
+        authResultDeferred?.complete(Result.failure(ex)); authResultDeferred = null
+        fwControlChannel?.close(ex); fwControlChannel = null
+        appsListDeferred?.completeExceptionally(ex); appsListDeferred = null
+        displayItemsDeferred?.completeExceptionally(ex); displayItemsDeferred = null
+        watchfaceListDeferred?.completeExceptionally(ex); watchfaceListDeferred = null
+        currentWatchfaceDeferred?.completeExceptionally(ex); currentWatchfaceDeferred = null
+        deleteAckDeferred?.completeExceptionally(ex); deleteAckDeferred = null
+    }
+
     private fun disconnectInternal() {
+        connectionGeneration.incrementAndGet()
+        watchfaceSetTimeoutJob?.cancel()
+        watchfaceSetTimeoutJob = null
         isAuthenticated = false
         authNotifyEnabled = false
         watchfaceSetPending = false
+        appsServiceEncrypted = false
+        encoder.reset()
+        decoder.reset()
         updateAuthMode(AuthMode.NONE)
+        failPendingOperations(IllegalStateException("手环连接已断开"))
         val g = gatt
         gatt = null
         charAuthWrite = null

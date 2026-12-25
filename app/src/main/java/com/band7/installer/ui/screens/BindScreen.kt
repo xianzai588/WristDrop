@@ -1,6 +1,5 @@
 package com.band7.installer.ui.screens
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -52,11 +51,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -71,11 +71,14 @@ import com.band7.installer.protocol.ExtractedAuthEntry
 import com.band7.installer.protocol.WatchfaceProtocol
 import com.band7.installer.ui.components.Band7CapsuleIcon
 import com.band7.installer.ui.components.Band7ScreenPreview
+import com.band7.installer.ui.components.decodeNonBlankBitmapFile
 import com.band7.installer.ui.theme.MonoFontFamily
 import com.band7.installer.ui.theme.SignalOrange
 import com.band7.installer.ui.theme.SignalOrangeDark
 import com.band7.installer.ui.theme.StatusGreen
 import com.band7.installer.ui.theme.StatusGreenDark
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,9 +109,17 @@ fun BindScreen(
 
     var showManualSheet by remember { mutableStateOf(false) }
     var showScanSheet by remember { mutableStateOf(false) }
+    var pendingOpenScanSheet by remember { mutableStateOf(false) }
     var showPasteDialog by remember { mutableStateOf(false) }
     var showKeyHelpers by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.isScanning) {
+        if (state.isScanning && pendingOpenScanSheet) {
+            pendingOpenScanSheet = false
+            showScanSheet = true
+        }
+    }
 
     var nameInput by remember { mutableStateOf("小米手环 7") }
     var macInput by remember { mutableStateOf("") }
@@ -384,7 +395,6 @@ fun BindScreen(
         ) {
             Band7CapsuleIcon(
                 connected = isReady,
-                batteryPercent = state.deviceInfo.batteryLevel,
                 size = 188.dp
             )
 
@@ -431,13 +441,16 @@ fun BindScreen(
                     if (activeWfHex == null) null
                     else state.localAppRecords.firstOrNull { it.appIdHex.equals(activeWfHex, ignoreCase = true) }
                 }
-                val activeWfBmp = remember(activeWfRecord?.previewPath, activeWfRecord?.iconPath) {
-                    val path = activeWfRecord?.previewPath ?: activeWfRecord?.iconPath
-                    if (path.isNullOrBlank()) null
-                    else runCatching {
-                        val f = java.io.File(path)
-                        if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
-                    }.getOrNull()
+                val activeWfBmp by produceState<ImageBitmap?>(
+                    initialValue = null,
+                    activeWfRecord?.previewPath,
+                    activeWfRecord?.iconPath,
+                    activeWfRecord?.installedAt
+                ) {
+                    value = withContext(Dispatchers.IO) {
+                        decodeNonBlankBitmapFile(activeWfRecord?.previewPath, maxTargetPx = 220)
+                            ?: decodeNonBlankBitmapFile(activeWfRecord?.iconPath, maxTargetPx = 220)
+                    }
                 }
                 if (activeWfHex != null) {
                     val wfTitle = activeWfRecord?.name?.takeIf { it.isNotBlank() }
@@ -453,13 +466,16 @@ fun BindScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            if (activeWfBmp != null) {
+                            activeWfBmp?.let { bmp ->
                                 Band7ScreenPreview(
-                                    bitmap = activeWfBmp,
+                                    bitmap = bmp,
                                     contentDescription = wfTitle,
-                                    width = 28.dp
+                                    width = 28.dp,
+                                    minNonTallWidth = 36.dp,
+                                    borderWidth = 1.dp,
+                                    innerPadding = 2.dp
                                 )
-                            } else {
+                            } ?: run {
                                 Icon(
                                     Icons.Outlined.Watch,
                                     contentDescription = null,
@@ -551,7 +567,10 @@ fun BindScreen(
                             primaryBonded != null -> onConnectDevice(
                                 SavedDevice(name = primaryBonded.name, mac = primaryBonded.mac, authKey = "")
                             )
-                            state.missingPermissions -> onStartScan()
+                            state.missingPermissions -> {
+                                pendingOpenScanSheet = true
+                                onStartScan()
+                            }
                             else -> {
                                 showScanSheet = true
                                 onStartScan()
@@ -687,7 +706,11 @@ fun BindScreen(
                 title = "扫描附近设备",
                 subtitle = "仅显示小米手环 7",
                 onClick = {
-                    if (!state.missingPermissions) showScanSheet = true
+                    if (!state.missingPermissions) {
+                        showScanSheet = true
+                    } else {
+                        pendingOpenScanSheet = true
+                    }
                     onStartScan()
                 }
             )

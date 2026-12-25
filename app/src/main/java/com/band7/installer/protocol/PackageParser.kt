@@ -3,6 +3,7 @@ package com.band7.installer.protocol
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 enum class InstallMode(
@@ -58,11 +59,11 @@ data class ParsedPackage(
     val warnings: List<String> = emptyList()
 ) {
     val sizeBytes: Int get() = payload.size
-    val crc32Hex: String get() = String.format("%08X", crc32)
+    val crc32Hex: String get() = String.format(Locale.US, "%08X", crc32)
     val displayTitle: String
         get() = appName?.takeIf { it.isNotBlank() }
-            ?: extractedInnerName?.substringAfterLast('/')?.substringBeforeLast('.')
-            ?: fileName.substringBeforeLast('.')
+            ?: extractedInnerName?.substringAfterLast('/')?.substringBeforeLast('.')?.ifBlank { null }
+            ?: fileName.substringBeforeLast('.').ifBlank { fileName }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -84,6 +85,9 @@ data class ParsedPackage(
 
 object PackageParser {
     private const val MAX_PACKAGE_BYTES = 32 * 1024 * 1024
+    private const val MAX_IMAGE_ENTRIES = 80
+    private const val MAX_SINGLE_IMAGE_BYTES = 1024 * 1024
+    private const val MAX_TOTAL_IMAGE_BYTES = 6 * 1024 * 1024
 
     fun parse(fileName: String, rawBytes: ByteArray): Result<ParsedPackage> {
         if (rawBytes.isEmpty()) {
@@ -169,9 +173,13 @@ object PackageParser {
         val isZabExt = lowerName.endsWith(".zab")
 
         var appJsonText: String? = null
+        var appJsonIsPrimary = false
+        var appJsonDepth = Int.MAX_VALUE
         val binEntries = mutableListOf<Pair<String, ByteArray>>()
         val imageEntries = LinkedHashMap<String, ByteArray>()
+        var totalImageBytes = 0
         var nestedDeviceZip: ByteArray? = null
+        var nestedDeviceZipDepth = Int.MAX_VALUE
         var hasDeviceAppDir = false
 
         try {
@@ -179,31 +187,46 @@ object PackageParser {
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (!entry.isDirectory) {
-                        val normName = entry.name.replace("\\", "/")
+                        val normName = entry.name.replace("\\", "/").trimStart('/')
                         val lower = normName.lowercase()
+                        val baseName = lower.substringAfterLast('/')
+                        val depth = lower.count { it == '/' }
                         if (!lower.contains("__macosx")) {
                             when {
-                                lower.endsWith("app.json") ||
-                                    lower.endsWith("manifest.json") ||
-                                    lower.endsWith("watchface.json") -> {
-                                    if (appJsonText == null || lower.endsWith("app.json")) {
+                                baseName == "app.json" ||
+                                    baseName == "manifest.json" ||
+                                    baseName == "watchface.json" -> {
+                                    val isPrimary = baseName == "app.json"
+                                    val shouldTake = appJsonText == null ||
+                                        (isPrimary && (!appJsonIsPrimary || depth < appJsonDepth)) ||
+                                        (isPrimary == appJsonIsPrimary && depth < appJsonDepth)
+                                    if (shouldTake) {
                                         appJsonText = readEntryBytes(zis, 256 * 1024).toString(Charsets.UTF_8)
+                                        appJsonIsPrimary = isPrimary
+                                        appJsonDepth = depth
                                     }
                                 }
-                                lower.endsWith(".bin") -> {
+                                baseName.endsWith(".bin") -> {
                                     binEntries.add(normName to readEntryBytes(zis, MAX_PACKAGE_BYTES))
                                 }
-                                lower.endsWith("device.zip") -> {
-                                    nestedDeviceZip = readEntryBytes(zis, MAX_PACKAGE_BYTES)
+                                baseName == "device.zip" -> {
+                                    if (nestedDeviceZip == null || depth < nestedDeviceZipDepth) {
+                                        nestedDeviceZip = readEntryBytes(zis, MAX_PACKAGE_BYTES)
+                                        nestedDeviceZipDepth = depth
+                                    }
                                 }
                                 isCandidateImagePath(lower) -> {
-                                    if (imageEntries.size < 40 || isPriorityImagePath(lower)) {
-                                        val img = readEntryBytes(zis, 1024 * 1024)
-                                        if (img.isNotEmpty()) imageEntries[normName] = img
+                                    val priority = isPriorityImagePath(baseName)
+                                    if ((imageEntries.size < MAX_IMAGE_ENTRIES && totalImageBytes < MAX_TOTAL_IMAGE_BYTES) || priority) {
+                                        val img = readEntryBytes(zis, MAX_SINGLE_IMAGE_BYTES)
+                                        if (img.isNotEmpty() && (priority || totalImageBytes + img.size <= MAX_TOTAL_IMAGE_BYTES)) {
+                                            imageEntries[normName] = img
+                                            totalImageBytes += img.size
+                                        }
                                     }
                                 }
                             }
-                            if (lower.contains("device-app") || lower.endsWith(".zpk")) {
+                            if (lower.contains("device-app") || baseName.endsWith(".zpk")) {
                                 hasDeviceAppDir = true
                             }
                         }
@@ -217,22 +240,41 @@ object PackageParser {
         }
 
         // If this is a `.zab` / wrapper containing `device.zip`, inspect it for metadata & preview too
-        if (nestedDeviceZip != null) {
-            extractImagesAndMetaFromZip(nestedDeviceZip!!, imageEntries) { nestedJson ->
-                if (appJsonText == null) appJsonText = nestedJson
+        nestedDeviceZip?.let { nested ->
+            extractImagesAndMetaFromZip(nested, imageEntries, totalImageBytes) { nestedJson, isPrimary ->
+                if (appJsonText == null || (isPrimary && !appJsonIsPrimary)) {
+                    appJsonText = nestedJson
+                    appJsonIsPrimary = isPrimary
+                }
             }
         }
 
         val meta = appJsonText?.let { extractAppMetadata(it) }
-        val (iconBytes, previewBytes) = pickIconAndPreview(meta?.iconPath, meta?.previewPath, imageEntries)
+        // Targeted second pass if app.json declares an icon/preview path missed by the initial budget
+        if (meta != null) {
+            val wantedPaths = listOfNotNull(meta.iconPath, meta.previewPath).filter { it.isNotBlank() }
+            val missing = wantedPaths.filter { raw -> findImageKey(imageEntries.keys, raw) == null }
+            if (missing.isNotEmpty()) {
+                extractSpecificImages(zipBytes, missing, imageEntries)
+                nestedDeviceZip?.let { extractSpecificImages(it, missing, imageEntries) }
+            }
+        }
+
+        val resolvedKind = when (meta?.appType?.lowercase()) {
+            "watchface" -> PackageKind.WATCHFACE
+            "app" -> PackageKind.APP
+            else -> if (isZabExt || hasDeviceAppDir) PackageKind.APP else PackageKind.UNKNOWN
+        }
+        val (iconBytes, previewBytes) = pickIconAndPreview(
+            kind = resolvedKind,
+            iconPath = meta?.iconPath,
+            previewPath = meta?.previewPath,
+            images = imageEntries
+        )
 
         // Case 1: Compiled Band 7 `.bin` (or zip with app.json)
         if (meta != null || isBinExt) {
-            val kind = when (meta?.appType?.lowercase()) {
-                "watchface" -> PackageKind.WATCHFACE
-                "app" -> PackageKind.APP
-                else -> PackageKind.UNKNOWN
-            }
+            val kind = if (resolvedKind == PackageKind.UNKNOWN && isBinExt) PackageKind.UNKNOWN else resolvedKind
             // CRITICAL: Xiaomi Smart Band 7 installs compiled `.bin` watchfaces AND mini-apps with mode 0x08!
             // Only `.zab` archives use 0xA0.
             val mode = if (isZabExt) InstallMode.ZEPPOS_APP else InstallMode.WATCHFACE_OR_MB7_BIN
@@ -337,39 +379,56 @@ object PackageParser {
             lower.endsWith(".tga")
     }
 
-    private fun isPriorityImagePath(lower: String): Boolean {
-        return lower.contains("icon") ||
-            lower.contains("preview") ||
-            lower.contains("cover") ||
-            lower.contains("thumb") ||
-            lower.contains("bg") ||
-            lower.contains("background")
+    private fun isPriorityImagePath(baseName: String): Boolean {
+        return baseName.contains("icon") ||
+            baseName.contains("preview") ||
+            baseName.contains("cover") ||
+            baseName.contains("thumb") ||
+            baseName.contains("bg") ||
+            baseName.contains("background")
     }
 
     private fun extractImagesAndMetaFromZip(
         nestedZip: ByteArray,
         imageEntries: LinkedHashMap<String, ByteArray>,
-        onJsonFound: (String) -> Unit
+        initialImageBytes: Int,
+        onJsonFound: (json: String, isPrimary: Boolean) -> Unit
     ) {
+        var totalImageBytes = initialImageBytes
+        var foundPrimaryJson = false
+        var bestJsonDepth = Int.MAX_VALUE
         runCatching {
             ZipInputStream(ByteArrayInputStream(nestedZip)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     if (!entry.isDirectory) {
-                        val normName = entry.name.replace("\\", "/")
+                        val normName = entry.name.replace("\\", "/").trimStart('/')
                         val lower = normName.lowercase()
+                        val baseName = lower.substringAfterLast('/')
+                        val depth = lower.count { it == '/' }
                         if (!lower.contains("__macosx")) {
                             when {
-                                lower.endsWith("app.json") ||
-                                    lower.endsWith("manifest.json") ||
-                                    lower.endsWith("watchface.json") -> {
-                                    onJsonFound(readEntryBytes(zis, 256 * 1024).toString(Charsets.UTF_8))
+                                baseName == "app.json" ||
+                                    baseName == "manifest.json" ||
+                                    baseName == "watchface.json" -> {
+                                    val isPrimary = baseName == "app.json"
+                                    val shouldTake = (isPrimary && (!foundPrimaryJson || depth < bestJsonDepth)) ||
+                                        (isPrimary == foundPrimaryJson && depth < bestJsonDepth)
+                                    if (shouldTake) {
+                                        onJsonFound(readEntryBytes(zis, 256 * 1024).toString(Charsets.UTF_8), isPrimary)
+                                        foundPrimaryJson = isPrimary
+                                        bestJsonDepth = depth
+                                    }
                                 }
                                 isCandidateImagePath(lower) -> {
-                                    if (imageEntries.size < 60 || isPriorityImagePath(lower)) {
-                                        val img = readEntryBytes(zis, 1024 * 1024)
-                                        if (img.isNotEmpty() && !imageEntries.containsKey(normName)) {
+                                    val priority = isPriorityImagePath(baseName)
+                                    if (((imageEntries.size < MAX_IMAGE_ENTRIES + 20 && totalImageBytes < MAX_TOTAL_IMAGE_BYTES) || priority) &&
+                                        !imageEntries.containsKey(normName)
+                                    ) {
+                                        val img = readEntryBytes(zis, MAX_SINGLE_IMAGE_BYTES)
+                                        if (img.isNotEmpty() && (priority || totalImageBytes + img.size <= MAX_TOTAL_IMAGE_BYTES)) {
                                             imageEntries[normName] = img
+                                            totalImageBytes += img.size
                                         }
                                     }
                                 }
@@ -383,11 +442,57 @@ object PackageParser {
         }
     }
 
+    private fun extractSpecificImages(
+        zipBytes: ByteArray,
+        wantedRawPaths: List<String>,
+        imageEntries: LinkedHashMap<String, ByteArray>
+    ) {
+        val wantedNorm = wantedRawPaths.map { it.replace("\\", "/").trimStart('/').lowercase() }.toSet()
+        val wantedBase = wantedRawPaths.map { it.replace("\\", "/").substringAfterLast('/').lowercase() }.toSet()
+        runCatching {
+            ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val normName = entry.name.replace("\\", "/").trimStart('/')
+                        val lower = normName.lowercase()
+                        val base = lower.substringAfterLast('/')
+                        if (!lower.contains("__macosx") &&
+                            isCandidateImagePath(lower) &&
+                            !imageEntries.containsKey(normName) &&
+                            (lower in wantedNorm || base in wantedBase)
+                        ) {
+                            val img = readEntryBytes(zis, MAX_SINGLE_IMAGE_BYTES)
+                            if (img.isNotEmpty()) imageEntries[normName] = img
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
+    }
+
+    private fun findImageKey(keys: Collection<String>, rawPath: String): String? {
+        val normTarget = rawPath.replace("\\", "/").trimStart('/').lowercase()
+        val baseTarget = normTarget.substringAfterLast('/')
+        return keys.firstOrNull { it.lowercase() == normTarget }
+            ?: keys.firstOrNull { it.lowercase().endsWith("/$normTarget") }
+            ?: keys.firstOrNull { it.lowercase().substringAfterLast('/') == baseTarget }
+    }
+
     /**
      * Picks the best displayable icon and watchface/screen preview from ZIP image entries,
-     * decoding Zepp OS proprietary TGA images automatically when encountered.
+     * decoding Zepp OS proprietary TGA images automatically and skipping blank/AOD/mask layers.
+     *
+     * - For mini-apps (`APP`): only populate `previewBytes` when `app.json` explicitly declares
+     *   a `preview` or a non-blank `preview`/`cover` image exists (never treat a tall `bg.png`
+     *   or solid-black canvas as a watchface preview!).
+     * - For watchfaces (`WATCHFACE`): fall back to `iconBytes` when no distinct preview is found,
+     *   because many Watchface Maker exports store the real dial preview in `icon`.
      */
     private fun pickIconAndPreview(
+        kind: PackageKind,
         iconPath: String?,
         previewPath: String?,
         images: Map<String, ByteArray>
@@ -400,36 +505,69 @@ object PackageParser {
         }
         if (decoded.isEmpty()) return null to null
 
-        // 1) Best icon
+        val nonBlank = decoded.filterValues { !it.isMostlyBlank }
+        val pool = if (nonBlank.isNotEmpty()) nonBlank else decoded
+
+        fun hasExcludedToken(path: String, strict: Boolean): Boolean {
+            val base = path.lowercase().substringAfterLast('/').substringBeforeLast('.')
+            val tokens = base.split('_', '-', '.', ' ', '/').filter { it.isNotEmpty() }
+            if ("aod" in tokens || "mask" in tokens) return true
+            if (strict) {
+                return "blank" in tokens || "empty" in tokens || "overlay" in tokens
+            }
+            return false
+        }
+
+        // 1) Best icon (exact path -> path boundary suffix -> exact basename)
         val iconEntry = iconPath?.takeIf { it.isNotBlank() }?.let { raw ->
-            val target = raw.substringAfterLast('/').lowercase()
-            decoded.entries.firstOrNull { it.key.lowercase().endsWith(target) }
-        } ?: decoded.entries.firstOrNull { it.key.lowercase().contains("icon") }
-            ?: decoded.entries.firstOrNull { (_, info) ->
+            findImageKey(pool.keys, raw)?.let { k -> pool.entries.firstOrNull { it.key == k } }
+                ?: findImageKey(decoded.keys, raw)?.let { k -> decoded.entries.firstOrNull { it.key == k } }
+        } ?: pool.entries.firstOrNull { it.key.lowercase().substringAfterLast('/').contains("icon") }
+            ?: pool.entries.firstOrNull { (_, info) ->
                 info.width in 32..256 && info.height in 32..256 &&
                     kotlin.math.abs(info.width - info.height) <= info.width / 3
             }
 
-        // 2) Best preview (prefer explicit preview/cover/thumb, then tall Band 7 background/screen, then largest)
-        val previewEntry = previewPath?.takeIf { it.isNotBlank() }?.let { raw ->
-            val target = raw.substringAfterLast('/').lowercase()
-            decoded.entries.firstOrNull { it.key.lowercase().endsWith(target) }
-        } ?: decoded.entries.firstOrNull { it.key.lowercase().contains("preview") }
-            ?: decoded.entries.firstOrNull { it.key.lowercase().contains("cover") }
-            ?: decoded.entries.firstOrNull { it.key.lowercase().contains("thumb") }
-            ?: decoded.entries.filter { (_, info) ->
-                // Band 7 full screen is 192x490 (aspect ~2.55)
-                info.height >= 240 && info.height > info.width * 1.35
-            }.maxByOrNull { (_, info) -> info.width * info.height }
-            ?: decoded.entries.firstOrNull {
-                val l = it.key.lowercase()
-                l.contains("bg") || l.contains("background")
+        // 2) Best preview (strictly skip blank/AOD/mask layers without falsely dropping e.g. black_gold_preview.png)
+        val explicitCandidates = nonBlank.entries.filterNot { hasExcludedToken(it.key, strict = false) }
+        val fallbackCandidates = nonBlank.entries.filterNot { hasExcludedToken(it.key, strict = true) }
+        val explicitPreview = previewPath?.takeIf { it.isNotBlank() }?.let { raw ->
+            findImageKey(explicitCandidates.map { it.key }, raw)?.let { k ->
+                explicitCandidates.firstOrNull { it.key == k }
             }
+        } ?: fallbackCandidates.firstOrNull {
+            val base = it.key.lowercase().substringAfterLast('/')
+            base.contains("preview") || base.contains("cover")
+        }
+
+        val previewEntry = when (kind) {
+            PackageKind.APP -> {
+                // Mini-apps should NOT use tall bg.png / random UI slices as a "watchface preview"
+                explicitPreview?.takeIf { it.key != iconEntry?.key }
+            }
+            PackageKind.WATCHFACE -> {
+                explicitPreview
+                    ?: fallbackCandidates.firstOrNull { it.key.lowercase().substringAfterLast('/').contains("thumb") }
+                    ?: fallbackCandidates.filter { (_, info) ->
+                        info.height >= 240 && info.height > info.width * 1.35
+                    }.maxByOrNull { (_, info) -> info.width * info.height }
+                    ?: fallbackCandidates.firstOrNull {
+                        val base = it.key.lowercase().substringAfterLast('/')
+                        base.contains("bg") || base.contains("background")
+                    }
+                    ?: iconEntry?.takeIf { !it.value.isMostlyBlank }
+            }
+            else -> {
+                explicitPreview
+                    ?: fallbackCandidates.firstOrNull { it.key.lowercase().substringAfterLast('/').contains("thumb") }
+                    ?: fallbackCandidates.filter { (_, info) ->
+                        info.height >= 240 && info.height > info.width * 1.35
+                    }.maxByOrNull { (_, info) -> info.width * info.height }
+            }
+        }
 
         val finalIcon = iconEntry?.value?.displayBytes
         val finalPreview = previewEntry?.value?.displayBytes
-            ?: if (iconEntry == null) decoded.values.maxByOrNull { it.width * it.height }?.displayBytes else null
-
         return finalIcon to finalPreview
     }
 
@@ -452,35 +590,34 @@ object PackageParser {
             val zh = i18n?.optJSONObject("zh-CN") ?: i18n?.optJSONObject("zh_CN") ?: i18n?.optJSONObject("zh")
             val en = i18n?.optJSONObject("en-US") ?: i18n?.optJSONObject("en_US") ?: i18n?.optJSONObject("en")
 
-            val id = if (appObj.has("appId")) appObj.opt("appId")?.toString()
-                else if (appObj.has("id")) appObj.opt("id")?.toString() else null
+            val id = when {
+                appObj.has("appId") && !appObj.isNull("appId") -> appObj.opt("appId")?.toString()?.takeIf { it.isNotBlank() }
+                appObj.has("id") && !appObj.isNull("id") -> appObj.opt("id")?.toString()?.takeIf { it.isNotBlank() }
+                else -> null
+            }
 
-            val rawName = appObj.optString("appName").takeIf { it.isNotBlank() }
-                ?: appObj.optString("name").takeIf { it.isNotBlank() }
-            val name = zh?.optString("appName")?.takeIf { it.isNotBlank() }
-                ?: zh?.optString("name")?.takeIf { it.isNotBlank() }
+            val rawName = appObj.optNonBlank("appName") ?: appObj.optNonBlank("name")
+            val name = zh?.optNonBlank("appName")
+                ?: zh?.optNonBlank("name")
                 ?: rawName
-                ?: en?.optString("appName")?.takeIf { it.isNotBlank() }
-                ?: en?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: en?.optNonBlank("appName")
+                ?: en?.optNonBlank("name")
 
-            val description = zh?.optString("description")?.takeIf { it.isNotBlank() }
-                ?: appObj.optString("description").takeIf { it.isNotBlank() }
-                ?: root.optString("description").takeIf { it.isNotBlank() }
-                ?: en?.optString("description")?.takeIf { it.isNotBlank() }
+            val description = zh?.optNonBlank("description")
+                ?: appObj.optNonBlank("description")
+                ?: root.optNonBlank("description")
+                ?: en?.optNonBlank("description")
 
-            val author = appObj.optString("vender").takeIf { it.isNotBlank() }
-                ?: appObj.optString("vendor").takeIf { it.isNotBlank() }
-                ?: appObj.optString("author").takeIf { it.isNotBlank() }
-                ?: root.optString("author").takeIf { it.isNotBlank() }
+            val author = appObj.optNonBlank("vender")
+                ?: appObj.optNonBlank("vendor")
+                ?: appObj.optNonBlank("author")
+                ?: root.optNonBlank("author")
 
-            val type = appObj.optString("appType").takeIf { it.isNotBlank() }
-                ?: appObj.optString("type").takeIf { it.isNotBlank() }
-            val icon = appObj.optString("icon").takeIf { it.isNotBlank() }
-            val preview = appObj.optString("preview").takeIf { it.isNotBlank() }
-                ?: root.optString("preview").takeIf { it.isNotBlank() }
+            val type = appObj.optNonBlank("appType") ?: appObj.optNonBlank("type")
+            val icon = appObj.optNonBlank("icon")
+            val preview = appObj.optNonBlank("preview") ?: root.optNonBlank("preview")
             val versionObj = appObj.optJSONObject("version")
-            val version = versionObj?.optString("name")?.takeIf { it.isNotBlank() }
-                ?: appObj.optString("version").takeIf { it.isNotBlank() }
+            val version = versionObj?.optNonBlank("name") ?: appObj.optNonBlank("version")
             AppMeta(
                 appId = id,
                 appName = name,
@@ -494,6 +631,11 @@ object PackageParser {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun JSONObject.optNonBlank(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        return optString(key).takeIf { it.isNotBlank() }
     }
 
     private fun readEntryBytes(zis: ZipInputStream, maxBytes: Int): ByteArray {

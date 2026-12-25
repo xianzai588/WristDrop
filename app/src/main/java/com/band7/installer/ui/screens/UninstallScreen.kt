@@ -1,9 +1,9 @@
 package com.band7.installer.ui.screens
 
-import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -48,13 +50,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -68,16 +71,19 @@ import com.band7.installer.protocol.ByteUtils
 import com.band7.installer.protocol.InstalledApp
 import com.band7.installer.protocol.InstalledType
 import com.band7.installer.protocol.ZeppOsAppsProtocol
+import com.band7.installer.ui.components.Band7CircularIconPreview
 import com.band7.installer.ui.components.Band7ScreenPreview
+import com.band7.installer.ui.components.decodeNonBlankBitmapFile
 import com.band7.installer.ui.theme.MonoFontFamily
 import com.band7.installer.ui.theme.SignalOrange
 import com.band7.installer.ui.theme.SignalOrangeDark
 import com.band7.installer.ui.theme.StatusGreen
 import com.band7.installer.ui.theme.StatusGreenDark
-import com.band7.installer.ui.theme.SuccessGreenSoft
-import com.band7.installer.ui.theme.SuccessGreenSoftDark
+import com.band7.installer.ui.theme.StatusGreenSoft
+import com.band7.installer.ui.theme.StatusGreenSoftDark
 import com.band7.installer.ui.theme.WarningAmber
-import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -135,29 +141,47 @@ fun UninstallScreen(
 
     detailApp?.let { app ->
         val title = app.customNote ?: app.displayName ?: if (app.type == InstalledType.WATCHFACE) "第三方表盘" else "第三方应用"
-        val detailPreviewBmp = remember(app.previewPath, app.iconPath) {
-            val target = app.previewPath ?: app.iconPath
-            if (target.isNullOrBlank()) null
-            else runCatching {
-                val f = File(target)
-                if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
-            }.getOrNull()
+        val detailPreviewBmp by produceState<ImageBitmap?>(
+            initialValue = null,
+            app.previewPath,
+            app.iconPath,
+            app.installedAt,
+            app.type
+        ) {
+            value = withContext(Dispatchers.IO) {
+                if (app.type == InstalledType.APP) {
+                    decodeNonBlankBitmapFile(app.iconPath)
+                        ?: decodeNonBlankBitmapFile(app.previewPath)
+                } else {
+                    decodeNonBlankBitmapFile(app.previewPath)
+                        ?: decodeNonBlankBitmapFile(app.iconPath)
+                }
+            }
         }
         AlertDialog(
             onDismissRequest = { detailApp = null },
             title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (detailPreviewBmp != null) {
+                    detailPreviewBmp?.let { bmp ->
+                        val isTall = bmp.height > bmp.width * 1.35f
                         Box(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Band7ScreenPreview(
-                                bitmap = detailPreviewBmp,
-                                contentDescription = title,
-                                width = if (detailPreviewBmp.height > detailPreviewBmp.width * 1.35f) 92.dp else 132.dp
-                            )
+                            if (app.type == InstalledType.APP && !isTall) {
+                                Band7CircularIconPreview(
+                                    bitmap = bmp,
+                                    contentDescription = title,
+                                    size = 112.dp
+                                )
+                            } else {
+                                Band7ScreenPreview(
+                                    bitmap = bmp,
+                                    contentDescription = title,
+                                    width = if (isTall) 92.dp else 132.dp
+                                )
+                            }
                         }
                     }
                     Text(
@@ -451,7 +475,10 @@ fun UninstallScreen(
                             badgeIsActive = item.isCurrentWatchface,
                             description = descLine,
                             isWatchface = isWf,
-                            iconPath = item.iconPath ?: item.previewPath,
+                            isMiniApp = item.type == InstalledType.APP,
+                            iconPath = item.iconPath,
+                            previewPath = item.previewPath,
+                            imageVersion = item.installedAt ?: 0L,
                             canUninstall = isReady && !state.isUninstalling && !protectDelete,
                             canActivate = isReady && isWf && !item.isCurrentWatchface && state.authMode == AuthMode.AUTH_KEY,
                             onClick = { detailApp = item },
@@ -593,34 +620,84 @@ fun UninstallScreen(
 }
 
 @Composable
-private fun AppIconBox(iconPath: String?, label: String, isWatchface: Boolean = false) {
-    val bmp = remember(iconPath) {
-        if (iconPath.isNullOrBlank()) null
-        else runCatching {
-            val f = File(iconPath)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
-        }.getOrNull()
-    }
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.size(42.dp)
+private fun AppIconBox(
+    iconPath: String?,
+    previewPath: String? = null,
+    imageVersion: Long = 0L,
+    label: String,
+    isWatchface: Boolean = false,
+    isMiniApp: Boolean = false
+) {
+    val bmp by produceState<ImageBitmap?>(
+        initialValue = null,
+        iconPath,
+        previewPath,
+        imageVersion,
+        isWatchface
     ) {
-        if (bmp != null) {
-            Image(
-                bitmap = bmp,
-                contentDescription = label,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
-            )
-        } else {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (isWatchface) Icons.Outlined.Watch else Icons.Outlined.Apps,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
+        value = withContext(Dispatchers.IO) {
+            if (isWatchface) {
+                decodeNonBlankBitmapFile(previewPath, maxTargetPx = 220)
+                    ?: decodeNonBlankBitmapFile(iconPath, maxTargetPx = 220)
+            } else {
+                decodeNonBlankBitmapFile(iconPath, maxTargetPx = 160)
+                    ?: decodeNonBlankBitmapFile(previewPath, maxTargetPx = 160)
+            }
+        }
+    }
+    val loadedBmp = bmp
+    val isTallWatchface = isWatchface && loadedBmp != null && loadedBmp.height > loadedBmp.width * 1.35f
+    if (isTallWatchface) {
+        // Render tall Band 7 watchface previews inside a miniature 192:490 capsule bezel
+        Box(
+            modifier = Modifier.width(42.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF0A0A0C),
+                border = BorderStroke(1.dp, Color(0xFF2E2E33)),
+                modifier = Modifier.width(28.dp).aspectRatio(192f / 490f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(2.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black)
+                ) {
+                    Image(
+                        bitmap = loadedBmp,
+                        contentDescription = label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    } else {
+        val iconShape = if (isMiniApp) CircleShape else RoundedCornerShape(10.dp)
+        Surface(
+            shape = iconShape,
+            color = if (loadedBmp != null && isMiniApp) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.size(42.dp).clip(iconShape)
+        ) {
+            if (loadedBmp != null) {
+                Image(
+                    bitmap = loadedBmp,
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(iconShape)
                 )
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isWatchface) Icons.Outlined.Watch else Icons.Outlined.Apps,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -634,7 +711,10 @@ private fun InventoryRowItem(
     badgeIsActive: Boolean,
     description: String,
     isWatchface: Boolean,
+    isMiniApp: Boolean = false,
     iconPath: String?,
+    previewPath: String?,
+    imageVersion: Long = 0L,
     canUninstall: Boolean,
     canActivate: Boolean,
     onClick: () -> Unit,
@@ -653,7 +733,14 @@ private fun InventoryRowItem(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AppIconBox(iconPath = iconPath, label = title, isWatchface = isWatchface)
+            AppIconBox(
+                iconPath = iconPath,
+                previewPath = previewPath,
+                imageVersion = imageVersion,
+                label = title,
+                isWatchface = isWatchface,
+                isMiniApp = isMiniApp
+            )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -668,7 +755,7 @@ private fun InventoryRowItem(
                     Surface(
                         shape = RoundedCornerShape(5.dp),
                         color = when {
-                            badgeIsActive -> if (isDark) SuccessGreenSoftDark else SuccessGreenSoft
+                            badgeIsActive -> if (isDark) StatusGreenSoftDark else StatusGreenSoft
                             badgeIsWarning -> accent.copy(alpha = 0.14f)
                             else -> MaterialTheme.colorScheme.surfaceVariant
                         }
@@ -745,11 +832,19 @@ private fun LocalRecordRow(
     onRemoveRecord: () -> Unit
 ) {
     val isWf = rec.kindLabel == "表盘"
+    val isMiniApp = !isWf && rec.kindLabel != "固件包"
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AppIconBox(iconPath = rec.iconPath ?: rec.previewPath, label = rec.name, isWatchface = isWf)
+        AppIconBox(
+            iconPath = rec.iconPath,
+            previewPath = rec.previewPath,
+            imageVersion = rec.installedAt,
+            label = rec.name,
+            isWatchface = isWf,
+            isMiniApp = isMiniApp
+        )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(

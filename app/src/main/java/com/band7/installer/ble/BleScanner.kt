@@ -132,19 +132,25 @@ class BleScanner(private val context: Context) {
         name: String,
         hasHuamiUuid: Boolean,
         hasHuamiMfg: Boolean
-    ): Boolean {
-        val lower = name.trim().lowercase()
-        val isRejected = EXCLUDED_KEYWORDS.any { lower.contains(it) }
-        if (isRejected) return false
-
-        val isExactBand7Name = BAND7_EXACT_KEYWORDS.any { lower.contains(it) }
-        if (isExactBand7Name) return true
-
-        val isGenericBandName = GENERIC_BAND_KEYWORDS.any { lower.contains(it) }
-        return hasHuamiUuid || hasHuamiMfg || isGenericBandName
-    }
+    ): Boolean = Companion.isBand7Candidate(name, hasHuamiUuid, hasHuamiMfg)
 
     companion object {
+        internal fun isBand7Candidate(
+            name: String,
+            hasHuamiUuid: Boolean,
+            hasHuamiMfg: Boolean
+        ): Boolean {
+            val lower = name.trim().lowercase()
+            val isRejected = EXCLUDED_KEYWORDS.any { lower.contains(it) }
+            if (isRejected) return false
+
+            val isExactBand7Name = BAND7_EXACT_KEYWORDS.any { lower.contains(it) }
+            if (isExactBand7Name) return true
+
+            val isGenericBandName = GENERIC_BAND_KEYWORDS.any { lower.contains(it) }
+            return hasHuamiUuid || hasHuamiMfg || isGenericBandName
+        }
+
         private val BAND7_EXACT_KEYWORDS = listOf(
             "band 7",
             "band7",
@@ -163,10 +169,12 @@ class BleScanner(private val context: Context) {
         )
         private val EXCLUDED_KEYWORDS = listOf(
             "7 pro",
-            "band 8", "band 9", "band 10", "band 6", "band 5", "band 4", "band 3", "band 2",
-            "handband 8", "handband 9",
-            "手环 8", "手环8", "手环 9", "手环9", "手环 10", "手环10", "手环 6", "手环6",
-            "手环 5", "手环5", "手环 4", "手环4", "手环 3", "手环3",
+            "band 8", "band 9", "band 10", "band 11", "band 12",
+            "band 6", "band 5", "band 4", "band 3", "band 2",
+            "handband 8", "handband 9", "handband 10",
+            "手环 8", "手环8", "手环 9", "手环9", "手环 10", "手环10",
+            "手环 11", "手环11", "手环 12", "手环12",
+            "手环 6", "手环6", "手环 5", "手环5", "手环 4", "手环4", "手环 3", "手环3",
             "buds", "airdots", "earphone", "headphone", "speaker", "scale", "lamp",
             "watch", "phone", "pad", "tv", "router", "toothbrush", "band pro"
         )

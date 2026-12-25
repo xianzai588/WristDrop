@@ -76,7 +76,7 @@ data class InstallerUiState(
     val authMode: AuthMode = AuthMode.NONE,
     val activeDevice: SavedDevice? = null,
     val deviceInfo: DeviceInfo = DeviceInfo(),
-    val statusMessage: String = "请先在「绑定」页通过蓝牙地址或扫描连接小米手环 7",
+    val statusMessage: String = "请先在「手环」页通过蓝牙地址或扫描连接小米手环 7",
     val savedDevices: List<SavedDevice> = emptyList(),
     val bondedDevices: List<ScannedDevice> = emptyList(),
     val scannedDevices: List<ScannedDevice> = emptyList(),

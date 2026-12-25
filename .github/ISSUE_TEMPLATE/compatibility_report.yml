@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        欢迎提交你的真机实测结果（成功或失败都非常有价值），我们会汇总到 README 兼容列表中！
-        Share your real-world test result (working or not) — we aggregate these into the compatibility table.
+        欢迎提交你的真机实测结果（成功或失败都非常有价值），方便其他玩家检索参考并持续完善兼容说明！
+        Share your real-world test result (working or not) to help other users and improve future compatibility docs.
   - type: dropdown
     id: status
     attributes:

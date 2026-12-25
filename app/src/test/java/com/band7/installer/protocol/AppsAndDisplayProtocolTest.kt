@@ -25,6 +25,9 @@ class AppsAndDisplayProtocolTest {
         assertEquals(0x0000672B, ZeppOsAppsProtocol.parseAppIdInput("672b"))
         assertEquals(26411, ZeppOsAppsProtocol.parseAppIdInput("26411"))
         assertNull(ZeppOsAppsProtocol.parseAppIdInput("not-an-id"))
+        assertNull(ZeppOsAppsProtocol.parseAppIdInput("-1"))
+        assertNull(ZeppOsAppsProtocol.parseAppIdInput("0x"))
+        assertNull(ZeppOsAppsProtocol.parseAppIdInput("0x1234567890"))
     }
 
     @Test

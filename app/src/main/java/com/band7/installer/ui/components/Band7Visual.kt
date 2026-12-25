@@ -17,7 +17,6 @@ import com.band7.installer.R
 @Composable
 fun Band7CapsuleIcon(
     connected: Boolean,
-    batteryPercent: Int? = null,
     modifier: Modifier = Modifier,
     size: Dp = 156.dp
 ) {

@@ -59,4 +59,18 @@ class Huami2021AuthTest {
             assertTrue(done is Huami2021Auth.StepResult.Authenticated)
         }
     }
+
+    @Test
+    fun `returns Failed instead of throwing when peer public key is not on curve`() {
+        val auth = Huami2021Auth("0xA1B2C3D4E5F60718293A4B5C6D7E8F90", SecureRandom("peer".toByteArray()))
+        auth.startHandshake()
+        val badResp = ByteArray(3 + 16 + 48).apply {
+            this[0] = 0x10
+            this[1] = 0x04
+            this[2] = 0x01
+            for (i in 19 until size) this[i] = 0x42
+        }
+        val result = auth.handleAuthPayload(badResp)
+        assertTrue(result is Huami2021Auth.StepResult.Failed)
+    }
 }

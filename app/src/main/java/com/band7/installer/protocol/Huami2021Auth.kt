@@ -66,7 +66,7 @@ class Huami2021Auth(
         return when (cmd) {
             0x04 -> {
                 if (status != 0x01) {
-                    return StepResult.Failed("手环拒绝公钥交换 (状态码: 0x${"%02X".format(status)})")
+                    return StepResult.Failed("手环拒绝公钥交换 (状态码: 0x${String.format(java.util.Locale.US, "%02X", status)})")
                 }
                 if (payload.size < 3 + 16 + EcdhB163.PUBLIC_KEY_SIZE) {
                     return StepResult.Failed("公钥交换响应长度异常: ${payload.size}")
@@ -74,7 +74,11 @@ class Huami2021Auth(
                 val remoteRandom = payload.copyOfRange(3, 19)
                 val remotePubKey = payload.copyOfRange(19, 19 + EcdhB163.PUBLIC_KEY_SIZE)
 
-                val shared = EcdhB163.generateSharedSecret(privateKey, remotePubKey)
+                val shared = try {
+                    EcdhB163.generateSharedSecret(privateKey, remotePubKey)
+                } catch (e: IllegalArgumentException) {
+                    return StepResult.Failed("手环返回的公钥无效: ${e.message ?: "ECDH 校验失败"}")
+                }
                 val seqNr = ByteUtils.readUint32Le(shared, 0)
                 val derivedSessionKey = ByteArray(16) { i ->
                     (shared[i + 8].toInt() xor masterAuthKey[i].toInt()).toByte()
@@ -106,7 +110,7 @@ class Huami2021Auth(
                         initialSeqNr = initialSeqNr
                     )
                 } else {
-                    StepResult.Failed("AuthKey 校验失败，请确认密钥与当前手环匹配 (状态码: 0x${"%02X".format(status)})")
+                    StepResult.Failed("AuthKey 校验失败，请确认密钥与当前手环匹配 (状态码: 0x${String.format(java.util.Locale.US, "%02X", status)})")
                 }
             }
 

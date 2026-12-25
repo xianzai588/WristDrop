@@ -46,15 +46,6 @@ val ErrorRedDark = Color(0xFFF87171)
 val ErrorRedSoft = Color(0xFFFEF2F2)
 val ErrorRedSoftDark = Color(0xFF2E1517)
 
-// Back-compat aliases referenced by existing screens
-val BrandBlue = SignalOrange
-val MiOrange = SignalOrange
-val MiOrangeSoft = SignalOrangeSoft
-val MiOrangeSoftDark = SignalOrangeSoftDark
-val SuccessGreen = StatusGreen
-val SuccessGreenSoft = StatusGreenSoft
-val SuccessGreenSoftDark = StatusGreenSoftDark
-
 private val LightColors = lightColorScheme(
     primary = Color(0xFF18181B),
     onPrimary = Color(0xFFFFFFFF),

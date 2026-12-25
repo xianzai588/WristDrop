@@ -54,4 +54,26 @@ class Huami2021CodecTest {
         assertEquals(true, res.frame!!.encrypted)
         assertArrayEquals(payload, res.frame!!.payload)
     }
+
+    @Test
+    fun `rejects malformed oversized or negative frame length without crashing`() {
+        val decoder = Huami2021ChunkedDecoder(extendedFlags = true)
+        val oversized = byteArrayOf(
+            HuamiConstants.CHUNK_MAGIC,
+            (HuamiConstants.FLAG_FIRST or HuamiConstants.FLAG_LAST).toByte(),
+            0x00, 0x01, 0x00,
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x7F, // 2 GB plainLen
+            0x82.toByte(), 0x00
+        )
+        assertEquals(null, decoder.decode(oversized))
+
+        val negative = byteArrayOf(
+            HuamiConstants.CHUNK_MAGIC,
+            (HuamiConstants.FLAG_FIRST or HuamiConstants.FLAG_LAST).toByte(),
+            0x00, 0x02, 0x00,
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), // -1 signed Int
+            0x82.toByte(), 0x00
+        )
+        assertEquals(null, decoder.decode(negative))
+    }
 }

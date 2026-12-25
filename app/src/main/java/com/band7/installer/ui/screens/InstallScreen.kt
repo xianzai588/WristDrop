@@ -1,7 +1,6 @@
 package com.band7.installer.ui.screens
 
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -57,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -69,14 +68,16 @@ import com.band7.installer.model.InstallerUiState
 import com.band7.installer.protocol.ByteUtils
 import com.band7.installer.protocol.InstallMode
 import com.band7.installer.protocol.PackageKind
+import com.band7.installer.ui.components.Band7CircularIconPreview
 import com.band7.installer.ui.components.Band7ScreenPreview
+import com.band7.installer.ui.components.decodeNonBlankBitmapBytes
 import com.band7.installer.ui.theme.MonoFontFamily
 import com.band7.installer.ui.theme.SignalOrange
 import com.band7.installer.ui.theme.SignalOrangeDark
 import com.band7.installer.ui.theme.StatusGreen
 import com.band7.installer.ui.theme.StatusGreenDark
-import com.band7.installer.ui.theme.SuccessGreenSoft
-import com.band7.installer.ui.theme.SuccessGreenSoftDark
+import com.band7.installer.ui.theme.StatusGreenSoft
+import com.band7.installer.ui.theme.StatusGreenSoftDark
 import com.band7.installer.ui.theme.WarningAmber
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -97,24 +98,27 @@ fun InstallScreen(
     val okGreen = if (isDark) StatusGreenDark else StatusGreen
 
     var showDangerConfirm by remember { mutableStateOf(false) }
+    var showReinstallConfirm by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var showPreviewZoom by remember { mutableStateOf(false) }
 
     val isReady = state.connectionState == ConnectionState.READY
     val isInstalling = state.installProgress.isActive || state.connectionState == ConnectionState.INSTALLING
+    val isCompleted = state.installProgress.isCompleted && !isInstalling
     val pkg = state.selectedPackage
 
     val iconBitmap = remember(pkg?.iconBytes) {
-        pkg?.iconBytes?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-        }
+        decodeNonBlankBitmapBytes(pkg?.iconBytes)
     }
     val previewBitmap = remember(pkg?.previewBytes) {
-        pkg?.previewBytes?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-        }
+        decodeNonBlankBitmapBytes(pkg?.previewBytes)
     }
-    val zoomBitmap = previewBitmap ?: iconBitmap
+    val isWatchface = pkg?.kind == PackageKind.WATCHFACE
+    val isMiniApp = pkg?.kind == PackageKind.APP
+    val topPreviewBitmap = if (isWatchface) (previewBitmap ?: iconBitmap) else previewBitmap
+    val zoomBitmap = topPreviewBitmap ?: iconBitmap
+    val showCircularZoom = isMiniApp && topPreviewBitmap == null
+    val showHeaderThumb = !(isWatchface && topPreviewBitmap != null)
 
     if (showPreviewZoom && zoomBitmap != null && pkg != null) {
         AlertDialog(
@@ -125,11 +129,19 @@ fun InstallScreen(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Band7ScreenPreview(
-                        bitmap = zoomBitmap,
-                        contentDescription = pkg.displayTitle,
-                        width = 168.dp
-                    )
+                    if (showCircularZoom) {
+                        Band7CircularIconPreview(
+                            bitmap = zoomBitmap,
+                            contentDescription = pkg.displayTitle,
+                            size = 128.dp
+                        )
+                    } else {
+                        Band7ScreenPreview(
+                            bitmap = zoomBitmap,
+                            contentDescription = pkg.displayTitle,
+                            width = 168.dp
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -155,6 +167,29 @@ fun InstallScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDangerConfirm = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (showReinstallConfirm && pkg != null) {
+        AlertDialog(
+            onDismissRequest = { showReinstallConfirm = false },
+            title = { Text("重新安装？") },
+            text = { Text("「${pkg.displayTitle}」刚刚已经安装完成，确定要再次写入手环吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showReinstallConfirm = false
+                        if (state.selectedMode.isDangerous) {
+                            showDangerConfirm = true
+                        } else {
+                            onStartInstall()
+                        }
+                    }
+                ) { Text("再次安装", color = accent) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReinstallConfirm = false }) { Text("取消") }
             }
         )
     }
@@ -204,16 +239,16 @@ fun InstallScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    if (previewBitmap != null) {
+                    if (topPreviewBitmap != null) {
                         Column(
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Band7ScreenPreview(
-                                bitmap = previewBitmap,
+                                bitmap = topPreviewBitmap,
                                 contentDescription = pkg.displayTitle,
-                                width = if (previewBitmap.height > previewBitmap.width * 1.35f) 96.dp else 168.dp,
+                                width = if (topPreviewBitmap.height > topPreviewBitmap.width * 1.35f) 96.dp else 168.dp,
                                 onClick = { showPreviewZoom = true }
                             )
                             Text(
@@ -225,33 +260,41 @@ fun InstallScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .size(56.dp)
-                                .let { m -> if (zoomBitmap != null) m.clickable { showPreviewZoom = true } else m }
-                        ) {
+                        if (showHeaderThumb) {
                             val headerBmp = iconBitmap ?: previewBitmap
-                            if (headerBmp != null) {
-                                Image(
-                                    bitmap = headerBmp,
-                                    contentDescription = pkg.displayTitle,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))
-                                )
-                            } else {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (pkg.kind == PackageKind.WATCHFACE) Icons.Outlined.Watch else Icons.Outlined.Apps,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(24.dp)
+                            val thumbShape = if (isMiniApp) CircleShape else RoundedCornerShape(14.dp)
+                            Surface(
+                                shape = thumbShape,
+                                color = if (headerBmp != null && isMiniApp) {
+                                    androidx.compose.ui.graphics.Color.Transparent
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(thumbShape)
+                                    .let { m -> if (zoomBitmap != null) m.clickable { showPreviewZoom = true } else m }
+                            ) {
+                                if (headerBmp != null) {
+                                    Image(
+                                        bitmap = headerBmp,
+                                        contentDescription = pkg.displayTitle,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(thumbShape)
                                     )
+                                } else {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (pkg.kind == PackageKind.WATCHFACE) Icons.Outlined.Watch else Icons.Outlined.Apps,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
                                 }
                             }
+                            Spacer(modifier = Modifier.width(14.dp))
                         }
-                        Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 text = pkg.displayTitle,
@@ -306,7 +349,7 @@ fun InstallScreen(
                         }
                     }
 
-                    if (!isInstalling) {
+                    if (!isInstalling && !isCompleted) {
                         TextButton(
                             onClick = onPickPackage,
                             modifier = Modifier.align(Alignment.End)
@@ -324,7 +367,7 @@ fun InstallScreen(
         ) {
             val prog = state.installProgress
             val bg = when {
-                prog.isCompleted -> if (isDark) SuccessGreenSoftDark else SuccessGreenSoft
+                prog.isCompleted -> if (isDark) StatusGreenSoftDark else StatusGreenSoft
                 prog.errorText != null -> MaterialTheme.colorScheme.errorContainer
                 else -> MaterialTheme.colorScheme.surface
             }
@@ -385,9 +428,18 @@ fun InstallScreen(
                         }
                     }
                     if (prog.isCompleted) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TextButton(onClick = onGoToUninstallTab) { Text("去管理页查看") }
-                            TextButton(onClick = onClearPackage) { Text("继续安装", color = accent) }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = onGoToUninstallTab) {
+                                Text("去管理页", color = okGreen, maxLines = 1, softWrap = false)
+                            }
+                            TextButton(onClick = onClearPackage) {
+                                Text("清空", maxLines = 1, softWrap = false)
+                            }
+                            if (pkg != null && isReady) {
+                                TextButton(onClick = { showReinstallConfirm = true }) {
+                                    Text("重新安装", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
                     } else if (prog.errorText != null && pkg != null && isReady) {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -414,7 +466,7 @@ fun InstallScreen(
                 onClick = {
                     when {
                         !isReady -> onGoToBindTab()
-                        pkg == null -> onPickPackage()
+                        pkg == null || isCompleted -> onPickPackage()
                         state.selectedMode.isDangerous -> showDangerConfirm = true
                         else -> onStartInstall()
                     }
@@ -426,6 +478,7 @@ fun InstallScreen(
                     text = when {
                         !isReady -> "先连接手环 7"
                         pkg == null -> "选择文件"
+                        isCompleted -> "选择下一个文件"
                         else -> "安装到小米手环 7"
                     },
                     maxLines = 1

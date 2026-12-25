@@ -41,7 +41,7 @@ body:
     id: versions
     attributes:
       label: 环境版本 / Versions
-      placeholder: "App v1.1.0 | Firmware v2.x | Android 15 (HyperOS / One UI / Pixel)"
+      placeholder: "App v1.3.1 | Firmware v2.x | Android 15 (HyperOS / One UI / Pixel)"
     validations:
       required: true
   - type: textarea
