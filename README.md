@@ -2,7 +2,7 @@
   <img src="docs/icon.png" width="72" height="72" align="left" alt="腕落 WristDrop" />
   <strong>腕落（WristDrop）</strong><br />
   小米手环 7 的 Android 蓝牙直装工具。复用官方 App 现有连接，不抢密钥、不掉小爱同学。<br />
-  <a href="https://github.com/xianzai588/MiBand7Box/releases/latest">下载 APK</a> · <a href="README_EN.md">English</a> · <a href="https://github.com/xianzai588/MiBand7Box/issues">反馈问题</a>
+  <a href="https://github.com/xianzai588/WristDrop/releases/latest">下载 APK</a> · <a href="README_EN.md">English</a> · <a href="https://github.com/xianzai588/WristDrop/issues">反馈问题</a>
 </p>
 
 <br clear="left" />

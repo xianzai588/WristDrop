@@ -2,7 +2,7 @@
   <img src="docs/icon.png" width="72" height="72" align="left" alt="WristDrop" />
   <strong>WristDrop（腕落）</strong><br />
   Android installer for Xiaomi Smart Band 7 watchfaces and mini-apps. Reuses the official app's BLE session so settings and XiaoAI keep working.<br />
-  <a href="https://github.com/xianzai588/MiBand7Box/releases/latest">Download APK</a> · <a href="README.md">中文</a> · <a href="https://github.com/xianzai588/MiBand7Box/issues">Issues</a>
+  <a href="https://github.com/xianzai588/WristDrop/releases/latest">Download APK</a> · <a href="README.md">中文</a> · <a href="https://github.com/xianzai588/WristDrop/issues">Issues</a>
 </p>
 
 <br clear="left" />

@@ -1,4 +1,4 @@
-# Contributing to MiBand7Box (米环7工具箱)
+# Contributing to WristDrop (腕落)
 
 [中文](#中文指南) | [English](#english-guide)
 
@@ -6,7 +6,7 @@
 
 ## 中文指南
 
-欢迎参与 **MiBand7Box（米环7工具箱）** 的共建！无论你是提交 Bug、汇报机型兼容性、补充多语言文案、还是提交协议/UI 改进 PR，都非常欢迎。
+欢迎参与 **WristDrop（腕落）** 的共建！无论你是提交 Bug、汇报机型兼容性、补充多语言文案、还是提交协议/UI 改进 PR，都非常欢迎。
 
 ### 最适合新手上手的方向（Good First Issues）
 - **机型兼容性实测**：在 Issues 提交「机型兼容性汇报」，补充手环版本（标准版/NFC/海外版）、固件版本与官方 App（小米运动健康 / Zepp Life）组合。
@@ -33,7 +33,7 @@ gradle testDebugUnitTest assembleDebug
 
 ## English Guide
 
-Contributions to **MiBand7Box** are warmly welcomed — whether bug reports, compatibility data, localization, protocol fixes, or UI improvements.
+Contributions to **WristDrop** are warmly welcomed — whether bug reports, compatibility data, localization, protocol fixes, or UI improvements.
 
 ### Great Ways to Contribute
 - **Compatibility Reports**: Open a `Compatibility Report` issue with your phone OS, Band 7 variant (Standard / NFC / Global), firmware version, and companion app (`Mi Fitness` / `Zepp Life`).
