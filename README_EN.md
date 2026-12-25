@@ -38,6 +38,16 @@ WristDrop probes the existing session via `0xD2` first (retrying once after `400
 - Caches icons and previews locally for the Manage tab (with pull-to-refresh). Older third-party items can be tagged and renamed manually.
 - In standalone mode, queries the active watchface over `0x0023` (displaying it on the Home screen) and lets you switch installed watchfaces.
 
+## Companion mini-app: WristDrop Storage
+
+This repository also includes the lightweight Band 7 mini-app [WristDrop Storage (`band7-storage/`)](band7-storage/README.md). Install `band7-storage/dist/wristdrop-storage.bin` directly with WristDrop to:
+
+- Inspect real free space and storage breakdown via `hmSetting.getDiskInfo()`
+- Scan leftover `.del` files and orphaned app data directories (read-only until you explicitly confirm cleanup)
+- List installed mini-apps by size so you can uninstall large ones from WristDrop
+
+*(Some firmware versions restrict cross-directory `hmFS.readdir`, though disk usage on the home page always works.)*
+
 ## Limitations
 
 - Only supports **Xiaomi Smart Band 7** (Standard & NFC, Zepp OS). Band 7 Pro and Band 8/9/10 are filtered out.
