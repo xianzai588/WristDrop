@@ -85,4 +85,22 @@ class TransferProtocolTest {
         assertEquals(90_000L, TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.VERIFY_D5, hugeSize))
         assertEquals(180_000L, TransferProtocol.responseTimeoutMs(TransferProtocol.TransferStage.FINALIZE_D6, hugeSize))
     }
+
+    @Test
+    fun `optimalDataWritePayload aligns to BLE DLE boundaries and GATT 512B cap`() {
+        assertEquals(20, TransferProtocol.optimalDataWritePayload(23))
+        assertEquals(182, TransferProtocol.optimalDataWritePayload(185))
+        assertEquals(244, TransferProtocol.optimalDataWritePayload(247))
+        assertEquals(244, TransferProtocol.optimalDataWritePayload(256))
+        assertEquals(495, TransferProtocol.optimalDataWritePayload(512))
+        assertEquals(495, TransferProtocol.optimalDataWritePayload(517))
+        assertEquals(512, ByteUtils.maxAttWritePayload(517))
+
+        val data = ByteArray(1000) { (it and 0xFF).toByte() }
+        val packets517 = TransferProtocol.sliceWindow(data, offset = 0, chunkLength = 1000, mtu = 517)
+        assertEquals(3, packets517.size)
+        assertEquals(495, packets517[0].size)
+        assertEquals(495, packets517[1].size)
+        assertEquals(10, packets517[2].size)
+    }
 }

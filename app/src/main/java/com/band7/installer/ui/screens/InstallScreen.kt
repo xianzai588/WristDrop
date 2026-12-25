@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,11 +61,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.band7.installer.data.Band7ResourceCatalog
+import com.band7.installer.model.BatchItemStatus
 import com.band7.installer.model.ConnectionState
+import com.band7.installer.model.InstallQueueItem
 import com.band7.installer.model.InstallerUiState
 import com.band7.installer.protocol.ByteUtils
 import com.band7.installer.protocol.InstallMode
@@ -85,9 +90,12 @@ import com.band7.installer.ui.theme.WarningAmber
 fun InstallScreen(
     state: InstallerUiState,
     onPickPackage: () -> Unit,
+    onAddPackages: () -> Unit,
+    onRemoveQueueItem: (String) -> Unit,
     onClearPackage: () -> Unit,
     onSelectMode: (InstallMode) -> Unit,
     onStartInstall: () -> Unit,
+    onRetryFailed: () -> Unit,
     onCancelInstall: () -> Unit,
     onGoToBindTab: () -> Unit,
     onGoToUninstallTab: () -> Unit
@@ -103,9 +111,30 @@ fun InstallScreen(
     var showPreviewZoom by remember { mutableStateOf(false) }
 
     val isReady = state.connectionState == ConnectionState.READY
+    val isConnecting = state.connectionState.isBusyConnecting
     val isInstalling = state.installProgress.isActive || state.connectionState == ConnectionState.INSTALLING
     val isCompleted = state.installProgress.isCompleted && !isInstalling
-    val pkg = state.selectedPackage
+    val queue = state.installQueue
+    val isMultiBatch = queue.size > 1
+    val pkg = if (isMultiBatch) null else (queue.firstOrNull()?.pkg ?: state.selectedPackage)
+    val hasRetryableFailed = isMultiBatch && queue.any { it.status == BatchItemStatus.FAILED }
+    val retryableCount = queue.count {
+        it.status == BatchItemStatus.FAILED || it.status == BatchItemStatus.PENDING
+    }
+    val hasAnySucceeded = queue.any { it.status == BatchItemStatus.SUCCEEDED }
+    val batchHasFirmware = isMultiBatch && queue.any { it.mode.isDangerous }
+    val batchInstallableCount = queue.count { !it.mode.isDangerous }
+
+    // Keep screen awake while actively transferring so Android does not throttle BLE mid-install
+    val view = LocalView.current
+    DisposableEffect(view, isInstalling) {
+        if (isInstalling) {
+            view.keepScreenOn = true
+        }
+        onDispose {
+            view.keepScreenOn = false
+        }
+    }
 
     val iconBitmap = remember(pkg?.iconBytes) {
         decodeNonBlankBitmapBytes(pkg?.iconBytes)
@@ -201,14 +230,14 @@ fun InstallScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // File picker / preview surface
+        // File picker / preview / batch queue surface
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = if (pkg == null) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+            border = if (queue.isEmpty() && pkg == null) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (pkg == null) {
+            if (queue.isEmpty() && pkg == null) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -228,13 +257,84 @@ fun InstallScreen(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = ".bin   .zip   .zab",
+                        text = ".bin   .zip   .zab · 支持多选批量安装",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = MonoFontFamily,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            } else if (isMultiBatch) {
+                val totalQueueBytes = remember(queue) { queue.sumOf { it.pkg.sizeBytes.toLong() } }
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "批量安装队列 (${queue.size} 个)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = "总大小 ${ByteUtils.formatSize(totalQueueBytes)} · 按顺序逐个写入",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = MonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!isInstalling) {
+                            TextButton(onClick = onAddPackages) {
+                                Text("继续添加", color = accent, maxLines = 1, softWrap = false)
+                            }
+                            IconButton(onClick = onClearPackage) {
+                                Icon(Icons.Outlined.Close, contentDescription = "清空队列", modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+
+                    if (batchHasFirmware) {
+                        Row(verticalAlignment = Alignment.Top) {
+                            Icon(
+                                Icons.Outlined.WarningAmber,
+                                null,
+                                tint = WarningAmber,
+                                modifier = Modifier.size(15.dp).padding(top = 2.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                "队列中的固件包将自动跳过（会重启手环，请单独安装）。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WarningAmber
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Column {
+                        queue.forEachIndexed { idx, item ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant
+                                )
+                            }
+                            BatchQueueRow(
+                                index = idx + 1,
+                                item = item,
+                                accent = accent,
+                                okGreen = okGreen,
+                                canRemove = !isInstalling,
+                                onRemove = { onRemoveQueueItem(item.id) }
+                            )
+                        }
+                    }
+                }
             } else {
+                val singlePkg = pkg!!
                 Column(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -247,7 +347,7 @@ fun InstallScreen(
                         ) {
                             Band7ScreenPreview(
                                 bitmap = topPreviewBitmap,
-                                contentDescription = pkg.displayTitle,
+                                contentDescription = singlePkg.displayTitle,
                                 width = if (topPreviewBitmap.height > topPreviewBitmap.width * 1.35f) 96.dp else 168.dp,
                                 onClick = { showPreviewZoom = true }
                             )
@@ -278,14 +378,14 @@ fun InstallScreen(
                                 if (headerBmp != null) {
                                     Image(
                                         bitmap = headerBmp,
-                                        contentDescription = pkg.displayTitle,
+                                        contentDescription = singlePkg.displayTitle,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize().clip(thumbShape)
                                     )
                                 } else {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            imageVector = if (pkg.kind == PackageKind.WATCHFACE) Icons.Outlined.Watch else Icons.Outlined.Apps,
+                                            imageVector = if (singlePkg.kind == PackageKind.WATCHFACE) Icons.Outlined.Watch else Icons.Outlined.Apps,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(24.dp)
@@ -297,17 +397,17 @@ fun InstallScreen(
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = pkg.displayTitle,
+                                text = singlePkg.displayTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = buildString {
-                                    append(pkg.kind.label)
+                                    append(singlePkg.kind.label)
                                     append(" · ")
-                                    append(ByteUtils.formatSize(pkg.sizeBytes.toLong()))
-                                    pkg.appVersion?.let { append(" · v$it") }
+                                    append(ByteUtils.formatSize(singlePkg.sizeBytes.toLong()))
+                                    singlePkg.appVersion?.let { append(" · v$it") }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = MonoFontFamily,
@@ -325,23 +425,23 @@ fun InstallScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
-                            text = pkg.appDescription ?: pkg.summary,
+                            text = singlePkg.appDescription ?: singlePkg.summary,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        MetaRow("文件", pkg.fileName, mono = true)
+                        MetaRow("文件", singlePkg.fileName, mono = true)
                         if (iconBitmap == null && previewBitmap == null) {
                             MetaRow("预览", "此包未内嵌可解析预览图", mono = false)
                         }
-                        pkg.appAuthor?.let { MetaRow("作者", it, mono = false) }
-                        pkg.appId?.let { id ->
+                        singlePkg.appAuthor?.let { MetaRow("作者", it, mono = false) }
+                        singlePkg.appId?.let { id ->
                             val hex = id.toLongOrNull()?.let { " (0x${String.format("%08X", it.toInt())})" }.orEmpty()
                             MetaRow("ID", "$id$hex", mono = true)
                         }
-                        pkg.extractedInnerName?.let { MetaRow("内部包", it, mono = true) }
+                        singlePkg.extractedInnerName?.let { MetaRow("内部包", it, mono = true) }
                     }
 
-                    pkg.warnings.forEach { warning ->
+                    singlePkg.warnings.forEach { warning ->
                         Row(verticalAlignment = Alignment.Top) {
                             Icon(Icons.Outlined.WarningAmber, null, tint = WarningAmber, modifier = Modifier.size(15.dp).padding(top = 2.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -350,11 +450,16 @@ fun InstallScreen(
                     }
 
                     if (!isInstalling && !isCompleted) {
-                        TextButton(
-                            onClick = onPickPackage,
-                            modifier = Modifier.align(Alignment.End)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            Text("更换文件", color = accent)
+                            TextButton(onClick = onAddPackages) {
+                                Text("继续添加（批量）", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = onPickPackage) {
+                                Text("更换文件", color = accent)
+                            }
                         }
                     }
                 }
@@ -389,9 +494,16 @@ fun InstallScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                         }
                         Text(
-                            text = prog.errorText ?: if (prog.isCompleted) "安装完成" else "正在写入",
+                            text = when {
+                                prog.errorText != null -> prog.errorText
+                                prog.isCompleted -> prog.stageText.ifBlank { "安装完成" }
+                                prog.isBatch -> "第 ${prog.batchCurrentIndex}/${prog.batchTotalCount} 个 · ${prog.batchCurrentName.orEmpty()}"
+                                else -> prog.stageText.ifBlank { "正在写入" }
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         if (isInstalling) {
@@ -402,6 +514,15 @@ fun InstallScreen(
                                 color = accent
                             )
                         }
+                    }
+                    if (isInstalling && prog.isBatch && prog.stageText.isNotBlank()) {
+                        Text(
+                            text = prog.stageText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     if (isInstalling) {
                         LinearProgressIndicator(
@@ -435,16 +556,20 @@ fun InstallScreen(
                             TextButton(onClick = onClearPackage) {
                                 Text("清空", maxLines = 1, softWrap = false)
                             }
-                            if (pkg != null && isReady) {
+                            if (pkg != null && !isMultiBatch && isReady) {
                                 TextButton(onClick = { showReinstallConfirm = true }) {
                                     Text("重新安装", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
-                    } else if (prog.errorText != null && pkg != null && isReady) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TextButton(onClick = onStartInstall) { Text("重试", color = accent) }
-                            TextButton(onClick = onClearPackage) { Text("换文件") }
+                    } else if (prog.errorText != null && (pkg != null || isMultiBatch) && isReady) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isMultiBatch && retryableCount > 0) {
+                                TextButton(onClick = onRetryFailed) { Text("重试未完成项 ($retryableCount)", color = accent) }
+                            } else {
+                                TextButton(onClick = onStartInstall) { Text("重试", color = accent) }
+                            }
+                            TextButton(onClick = onClearPackage) { Text(if (isMultiBatch) "清空队列" else "换文件") }
                         }
                     }
                 }
@@ -459,26 +584,54 @@ fun InstallScreen(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
             ) {
-                Text("取消")
+                Text(if (isMultiBatch) "停止批量安装" else "取消")
+            }
+        } else if (isConnecting) {
+            Button(
+                onClick = {},
+                enabled = false,
+                modifier = Modifier.fillMaxWidth().height(50.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (state.connectionState == ConnectionState.STABILIZING) {
+                        "正在稳定连接，请稍候..."
+                    } else {
+                        "正在连接手环，请稍候..."
+                    },
+                    maxLines = 1
+                )
             }
         } else {
+            val hasSelection = queue.isNotEmpty() || pkg != null
             Button(
                 onClick = {
                     when {
                         !isReady -> onGoToBindTab()
-                        pkg == null || isCompleted -> onPickPackage()
+                        !hasSelection || isCompleted -> onPickPackage()
+                        isMultiBatch && hasRetryableFailed && hasAnySucceeded -> onRetryFailed()
+                        isMultiBatch -> onStartInstall()
                         state.selectedMode.isDangerous -> showDangerConfirm = true
                         else -> onStartInstall()
                     }
                 },
+                enabled = !(isReady && isMultiBatch && batchInstallableCount == 0),
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Text(
                     text = when {
                         !isReady -> "先连接手环 7"
-                        pkg == null -> "选择文件"
-                        isCompleted -> "选择下一个文件"
+                        !hasSelection -> "选择文件（支持多选）"
+                        isCompleted -> if (isMultiBatch) "选择下一批文件" else "选择下一个文件"
+                        isMultiBatch && hasRetryableFailed && hasAnySucceeded -> "重试未完成项 ($retryableCount 个)"
+                        isMultiBatch -> "批量安装到小米手环 7 ($batchInstallableCount 个)"
                         else -> "安装到小米手环 7"
                     },
                     maxLines = 1
@@ -589,6 +742,130 @@ fun InstallScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun BatchQueueRow(
+    index: Int,
+    item: InstallQueueItem,
+    accent: androidx.compose.ui.graphics.Color,
+    okGreen: androidx.compose.ui.graphics.Color,
+    canRemove: Boolean,
+    onRemove: () -> Unit
+) {
+    val pkg = item.pkg
+    val thumbBmp = remember(pkg.iconBytes, pkg.previewBytes, pkg.kind) {
+        if (pkg.kind == PackageKind.WATCHFACE) {
+            decodeNonBlankBitmapBytes(pkg.previewBytes) ?: decodeNonBlankBitmapBytes(pkg.iconBytes)
+        } else {
+            decodeNonBlankBitmapBytes(pkg.iconBytes) ?: decodeNonBlankBitmapBytes(pkg.previewBytes)
+        }
+    }
+    val thumbShape = if (pkg.kind == PackageKind.APP) CircleShape else RoundedCornerShape(8.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = thumbShape,
+            color = if (thumbBmp != null && pkg.kind == PackageKind.APP) {
+                androidx.compose.ui.graphics.Color.Transparent
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            },
+            modifier = Modifier.size(36.dp).clip(thumbShape)
+        ) {
+            if (thumbBmp != null) {
+                Image(
+                    bitmap = thumbBmp,
+                    contentDescription = pkg.displayTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(thumbShape)
+                )
+            } else {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (pkg.kind == PackageKind.WATCHFACE) Icons.Outlined.Watch else Icons.Outlined.Apps,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "$index. ${pkg.displayTitle}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${pkg.kind.label} · ${ByteUtils.formatSize(pkg.sizeBytes.toLong())} · ${item.mode.shortLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = MonoFontFamily,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            item.errorText?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (item.status == BatchItemStatus.SKIPPED) WarningAmber else MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        when (item.status) {
+            BatchItemStatus.PENDING -> Text(
+                "等待",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            BatchItemStatus.INSTALLING -> CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = accent
+            )
+            BatchItemStatus.SUCCEEDED -> Icon(
+                Icons.Rounded.CheckCircle,
+                contentDescription = "已安装",
+                tint = okGreen,
+                modifier = Modifier.size(18.dp)
+            )
+            BatchItemStatus.FAILED -> Text(
+                "失败",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+            BatchItemStatus.SKIPPED -> Text(
+                "已跳过",
+                style = MaterialTheme.typography.labelSmall,
+                color = WarningAmber
+            )
+        }
+        if (canRemove) {
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.Close,
+                    contentDescription = "移出队列",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
     }
 }
 

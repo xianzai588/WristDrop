@@ -108,7 +108,7 @@ object ByteUtils {
     }
 
     fun maxAttWritePayload(mtu: Int): Int {
-        return (mtu - 3).coerceAtLeast(20)
+        return (mtu - 3).coerceIn(20, 512)
     }
 
     fun formatSize(bytes: Long): String {

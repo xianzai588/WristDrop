@@ -141,9 +141,7 @@ fun BindScreen(
 
     val isReady = state.connectionState == ConnectionState.READY ||
         state.connectionState == ConnectionState.INSTALLING
-    val isConnecting = state.connectionState == ConnectionState.CONNECTING ||
-        state.connectionState == ConnectionState.NEGOTIATING ||
-        state.connectionState == ConnectionState.AUTHENTICATING
+    val isConnecting = state.connectionState.isBusyConnecting
 
     val extraBondedBands = remember(state.bondedDevices, state.savedDevices) {
         val savedMacs = state.savedDevices.map { it.mac.uppercase() }.toSet()
@@ -405,6 +403,7 @@ fun BindScreen(
                 Text(
                     text = when {
                         isReady -> state.activeDevice?.name ?: "小米手环 7"
+                        state.connectionState == ConnectionState.STABILIZING -> "正在稳定连接..."
                         isConnecting -> "正在连接..."
                         state.savedDevices.isNotEmpty() -> state.savedDevices.first().name
                         else -> "小米手环 7"
@@ -588,7 +587,10 @@ fun BindScreen(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("连接中...", maxLines = 1)
+                        Text(
+                            if (state.connectionState == ConnectionState.STABILIZING) "正在稳定连接..." else "连接中...",
+                            maxLines = 1
+                        )
                     } else {
                         Text(
                             text = when {
@@ -640,9 +642,13 @@ fun BindScreen(
                         }
                         if (active) {
                             Text(
-                                "已连接",
+                                when {
+                                    state.connectionState == ConnectionState.STABILIZING -> "稳定中"
+                                    isConnecting -> "连接中"
+                                    else -> "已连接"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = okGreen,
+                                color = if (isReady) okGreen else accent,
                                 modifier = Modifier.padding(horizontal = 8.dp)
                             )
                         } else {
@@ -814,7 +820,7 @@ fun BindScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("高速传输", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                "高 MTU 加速写入，异常时可关",
+                                "高 MTU + 2M PHY + 高优先级链路加速，异常时可关",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

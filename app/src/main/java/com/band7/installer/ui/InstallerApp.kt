@@ -77,6 +77,7 @@ fun InstallerApp(
     viewModel: InstallerViewModel,
     openInstallTrigger: StateFlow<Int>,
     onPickPackage: () -> Unit,
+    onAddPackages: () -> Unit,
     onPickLogFile: () -> Unit,
     onRequestPermissions: () -> Unit,
     onOpenXiaomiLogin: () -> Unit
@@ -111,7 +112,7 @@ fun InstallerApp(
     LaunchedEffect(state.connectionState) {
         if (prevConnectionState != ConnectionState.READY && state.connectionState == ConnectionState.READY) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            if (pendingReturnToInstall && state.selectedPackage != null) {
+            if (pendingReturnToInstall && (state.selectedPackage != null || state.installQueue.isNotEmpty())) {
                 pendingReturnToInstall = false
                 currentTab = 1
             }
@@ -438,12 +439,15 @@ fun InstallerApp(
                 1 -> InstallScreen(
                     state = state,
                     onPickPackage = onPickPackage,
+                    onAddPackages = onAddPackages,
+                    onRemoveQueueItem = viewModel::removeQueueItem,
                     onClearPackage = viewModel::clearPackage,
                     onSelectMode = viewModel::selectMode,
-                    onStartInstall = viewModel::startInstall,
+                    onStartInstall = { viewModel.startInstall(retryFailedOnly = false) },
+                    onRetryFailed = { viewModel.startInstall(retryFailedOnly = true) },
                     onCancelInstall = viewModel::cancelInstall,
                     onGoToBindTab = {
-                        if (state.selectedPackage != null) {
+                        if (state.selectedPackage != null || state.installQueue.isNotEmpty()) {
                             pendingReturnToInstall = true
                         }
                         currentTab = 0
@@ -456,6 +460,8 @@ fun InstallerApp(
                     onGoToBindTab = { currentTab = 0 },
                     onRefreshApps = viewModel::loadInstalledApps,
                     onUninstallApp = viewModel::uninstallApp,
+                    onUninstallBatch = viewModel::uninstallAppsBatch,
+                    onCancelBatchUninstall = viewModel::cancelBatchUninstall,
                     onActivateWatchface = viewModel::activateWatchface,
                     onSaveNote = viewModel::saveAppNote,
                     onDeleteLocalRecord = viewModel::deleteLocalRecord
@@ -476,6 +482,7 @@ private fun ConnectionStatusLabel(
         ConnectionState.READY -> (if (isDark) StatusGreenDark else StatusGreen) to
             if (authMode == AuthMode.AUTH_KEY) "独立" else "已连接"
         ConnectionState.INSTALLING -> (if (isDark) SignalOrangeDark else SignalOrange) to "写入中"
+        ConnectionState.STABILIZING -> (if (isDark) SignalOrangeDark else SignalOrange) to "稳定中"
         ConnectionState.AUTHENTICATING,
         ConnectionState.CONNECTING,
         ConnectionState.NEGOTIATING -> (if (isDark) SignalOrangeDark else SignalOrange) to "连接中"

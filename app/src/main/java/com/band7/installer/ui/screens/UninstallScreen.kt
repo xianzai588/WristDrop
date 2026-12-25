@@ -33,12 +33,14 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.band7.installer.data.LocalAppRecord
 import com.band7.installer.model.AuthMode
+import com.band7.installer.model.BatchUninstallTarget
 import com.band7.installer.model.ConnectionState
 import com.band7.installer.model.InstallerUiState
 import com.band7.installer.protocol.ByteUtils
@@ -95,6 +99,8 @@ fun UninstallScreen(
     onGoToBindTab: () -> Unit,
     onRefreshApps: () -> Unit,
     onUninstallApp: (appIdInt: Int, appIdHex: String) -> Unit,
+    onUninstallBatch: (List<BatchUninstallTarget>) -> Unit,
+    onCancelBatchUninstall: () -> Unit,
     onActivateWatchface: (idInt: Int, idHex: String, label: String) -> Unit,
     onSaveNote: (appIdHex: String, note: String, description: String?, kindLabel: String?) -> Unit,
     onDeleteLocalRecord: (String) -> Unit
@@ -104,6 +110,9 @@ fun UninstallScreen(
     val dateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
 
     var sectionTab by remember { mutableIntStateOf(0) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBatchTargets by remember { mutableStateOf<List<BatchUninstallTarget>?>(null) }
     var showSystemApps by remember { mutableStateOf(false) }
     var showManualUninstall by remember { mutableStateOf(false) }
     var manualIdInput by remember { mutableStateOf("") }
@@ -118,6 +127,7 @@ fun UninstallScreen(
     var kindBuffer by remember { mutableStateOf<String?>(null) }
 
     val isReady = state.connectionState == ConnectionState.READY
+    val batchProg = state.batchUninstallProgress
 
     val appItems = remember(state.installedApps) {
         state.installedApps.filter { it.type == InstalledType.APP || it.type == InstalledType.UNKNOWN }
@@ -136,6 +146,69 @@ fun UninstallScreen(
             val notLive = rec.appIdHex.isNullOrBlank() || !liveIds.contains(rec.appIdHex.uppercase())
             val matchesTab = if (sectionTab == 1) rec.kindLabel == "表盘" else rec.kindLabel != "表盘"
             notLive && matchesTab
+        }
+    }
+
+    // Build lookup of all uninstallable targets across live list + extra local records
+    val allEligibleTargetsByHex = remember(state.installedApps, state.localAppRecords, liveIds) {
+        val map = LinkedHashMap<String, BatchUninstallTarget>()
+        state.installedApps.forEach { item ->
+            val protected = item.type == InstalledType.SYSTEM ||
+                item.isCurrentWatchface ||
+                item.isBuiltInWatchface
+            if (!protected) {
+                val hex = item.appIdHex.uppercase()
+                val label = item.customNote ?: item.displayName ?: "0x$hex"
+                map[hex] = BatchUninstallTarget(
+                    appIdInt = item.appIdInt,
+                    appIdHex = hex,
+                    label = label,
+                    isUnknownType = item.type == InstalledType.UNKNOWN
+                )
+            }
+        }
+        state.localAppRecords.forEach { rec ->
+            val hex = rec.appIdHex?.uppercase()
+            if (!hex.isNullOrBlank() && !liveIds.contains(hex) && !map.containsKey(hex)) {
+                val idInt = ZeppOsAppsProtocol.parseAppIdInput(hex, forceHex = true)
+                if (idInt != null) {
+                    map[hex] = BatchUninstallTarget(
+                        appIdInt = idInt,
+                        appIdHex = hex,
+                        label = rec.name.ifBlank { "0x$hex" },
+                        isUnknownType = false
+                    )
+                }
+            }
+        }
+        map
+    }
+
+    val currentTabEligibleHexIds = remember(sectionTab, appItems, watchfaceItems, extraLocalRecords, allEligibleTargetsByHex) {
+        val list = if (sectionTab == 0) appItems else watchfaceItems
+        val ids = LinkedHashSet<String>()
+        list.forEach { item ->
+            val hex = item.appIdHex.uppercase()
+            if (allEligibleTargetsByHex.containsKey(hex)) ids.add(hex)
+        }
+        extraLocalRecords.forEach { rec ->
+            val hex = rec.appIdHex?.uppercase()
+            if (!hex.isNullOrBlank() && allEligibleTargetsByHex.containsKey(hex)) ids.add(hex)
+        }
+        ids
+    }
+
+    LaunchedEffect(isReady) {
+        if (!isReady) {
+            isSelectionMode = false
+            selectedIds = emptySet()
+        }
+    }
+
+    LaunchedEffect(allEligibleTargetsByHex) {
+        val pruned = selectedIds.filter { allEligibleTargetsByHex.containsKey(it) }.toSet()
+        if (pruned.size != selectedIds.size) {
+            selectedIds = pruned
         }
     }
 
@@ -260,6 +333,54 @@ fun UninstallScreen(
         )
     }
 
+    confirmBatchTargets?.let { targets ->
+        val hasUnknown = targets.any { it.isUnknownType }
+        AlertDialog(
+            onDismissRequest = { confirmBatchTargets = null },
+            icon = if (hasUnknown) {
+                { Icon(Icons.Outlined.WarningAmber, null, tint = WarningAmber) }
+            } else null,
+            title = { Text("批量卸载 ${targets.size} 项？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val previewNames = targets.take(6).joinToString("\n") { "• ${it.label} (0x${it.appIdHex})" }
+                    Text(
+                        text = if (targets.size > 6) "$previewNames\n…等共 ${targets.size} 项" else previewNames,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (hasUnknown) {
+                        Text(
+                            text = "包含未标注类型的项目，请确认其中不含当前正在使用的表盘。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarningAmber
+                        )
+                    } else {
+                        Text(
+                            text = "将按顺序逐个从手环移除。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toRun = targets
+                        confirmBatchTargets = null
+                        isSelectionMode = false
+                        selectedIds = emptySet()
+                        onUninstallBatch(toRun)
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("开始卸载") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchTargets = null }) { Text("取消") }
+            }
+        )
+    }
+
     confirmManual?.let { (idInt, idHex, label) ->
         AlertDialog(
             onDismissRequest = { confirmManual = null },
@@ -344,7 +465,7 @@ fun UninstallScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Segmented toggle + refresh
+        // Segmented toggle + batch toggle + refresh
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -380,12 +501,122 @@ fun UninstallScreen(
                     }
                 }
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            IconButton(onClick = onRefreshApps, enabled = isReady && !state.isLoadingApps) {
+            if (isReady && allEligibleTargetsByHex.isNotEmpty() && !batchProg.isActive) {
+                Spacer(modifier = Modifier.width(4.dp))
+                TextButton(
+                    onClick = {
+                        isSelectionMode = !isSelectionMode
+                        if (!isSelectionMode) selectedIds = emptySet()
+                    },
+                    enabled = !state.isUninstalling && !state.isLoadingApps
+                ) {
+                    Text(
+                        text = if (isSelectionMode) "完成" else "批量",
+                        color = if (isSelectionMode) accent else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            IconButton(onClick = onRefreshApps, enabled = isReady && !state.isLoadingApps && !state.isUninstalling) {
                 if (state.isLoadingApps) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = accent)
                 } else {
                     Icon(Icons.Outlined.Refresh, contentDescription = "刷新", modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+
+        // Batch uninstall progress card
+        AnimatedVisibility(visible = batchProg.isActive) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "正在批量卸载 (${batchProg.completedCount}/${batchProg.totalCount})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (batchProg.currentLabel.isNotBlank()) {
+                                Text(
+                                    text = "当前：${batchProg.currentLabel}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        TextButton(onClick = onCancelBatchUninstall) {
+                            Text("停止", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { batchProg.fraction },
+                        color = MaterialTheme.colorScheme.error,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                    )
+                }
+            }
+        }
+
+        // Multi-select action bar
+        AnimatedVisibility(visible = isSelectionMode && !batchProg.isActive) {
+            val allCurrentSelected = currentTabEligibleHexIds.isNotEmpty() &&
+                currentTabEligibleHexIds.all { selectedIds.contains(it) }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = {
+                            selectedIds = if (allCurrentSelected) {
+                                selectedIds - currentTabEligibleHexIds
+                            } else {
+                                selectedIds + currentTabEligibleHexIds
+                            }
+                        },
+                        enabled = currentTabEligibleHexIds.isNotEmpty()
+                    ) {
+                        Text(
+                            if (allCurrentSelected) "取消全选" else "全选本页",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = "已选 ${selectedIds.size} 项",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            val targets = selectedIds.mapNotNull { allEligibleTargetsByHex[it] }
+                            if (targets.isNotEmpty()) confirmBatchTargets = targets
+                        },
+                        enabled = selectedIds.isNotEmpty() && !state.isUninstalling,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("卸载 (${selectedIds.size})", maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -468,6 +699,10 @@ fun UninstallScreen(
                         val protectDelete = item.isCurrentWatchface || item.isBuiltInWatchface
                         val descLine = item.description ?: "0x${item.appIdHex}${item.version?.let { " · v$it" } ?: ""}"
 
+                        val hexUpper = item.appIdHex.uppercase()
+                        val selectable = allEligibleTargetsByHex.containsKey(hexUpper)
+                        val checked = selectedIds.contains(hexUpper)
+
                         InventoryRowItem(
                             title = title,
                             badge = badge,
@@ -479,9 +714,25 @@ fun UninstallScreen(
                             iconPath = item.iconPath,
                             previewPath = item.previewPath,
                             imageVersion = item.installedAt ?: 0L,
-                            canUninstall = isReady && !state.isUninstalling && !protectDelete,
-                            canActivate = isReady && isWf && !item.isCurrentWatchface && state.authMode == AuthMode.AUTH_KEY,
-                            onClick = { detailApp = item },
+                            selectionMode = isSelectionMode,
+                            selectable = selectable,
+                            selected = checked,
+                            onToggleSelect = {
+                                if (selectable) {
+                                    selectedIds = if (checked) selectedIds - hexUpper else selectedIds + hexUpper
+                                }
+                            },
+                            canUninstall = isReady && !state.isUninstalling && !protectDelete && !isSelectionMode,
+                            canActivate = isReady && isWf && !item.isCurrentWatchface && state.authMode == AuthMode.AUTH_KEY && !isSelectionMode,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    if (selectable) {
+                                        selectedIds = if (checked) selectedIds - hexUpper else selectedIds + hexUpper
+                                    }
+                                } else {
+                                    detailApp = item
+                                }
+                            },
                             onEdit = {
                                 noteBuffer = item.customNote ?: ""
                                 descBuffer = item.description ?: ""
@@ -519,10 +770,21 @@ fun UninstallScreen(
                                     modifier = Modifier.padding(horizontal = 16.dp)
                                 )
                             }
+                            val recHex = rec.appIdHex?.uppercase()
+                            val recSelectable = !recHex.isNullOrBlank() && allEligibleTargetsByHex.containsKey(recHex)
+                            val recChecked = !recHex.isNullOrBlank() && selectedIds.contains(recHex)
                             LocalRecordRow(
                                 rec = rec,
                                 dateFmt = dateFmt,
-                                canUninstall = isReady && !state.isUninstalling && !rec.appIdHex.isNullOrBlank(),
+                                selectionMode = isSelectionMode,
+                                selectable = recSelectable,
+                                selected = recChecked,
+                                onToggleSelect = {
+                                    if (recSelectable && recHex != null) {
+                                        selectedIds = if (recChecked) selectedIds - recHex else selectedIds + recHex
+                                    }
+                                },
+                                canUninstall = isReady && !state.isUninstalling && !rec.appIdHex.isNullOrBlank() && !isSelectionMode,
                                 onUninstall = {
                                     val hex = rec.appIdHex ?: return@LocalRecordRow
                                     val idInt = ZeppOsAppsProtocol.parseAppIdInput(hex, forceHex = true) ?: return@LocalRecordRow
@@ -715,6 +977,10 @@ private fun InventoryRowItem(
     iconPath: String?,
     previewPath: String?,
     imageVersion: Long = 0L,
+    selectionMode: Boolean = false,
+    selectable: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     canUninstall: Boolean,
     canActivate: Boolean,
     onClick: () -> Unit,
@@ -733,6 +999,15 @@ private fun InventoryRowItem(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (selectionMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    enabled = selectable,
+                    modifier = Modifier.size(36.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             AppIconBox(
                 iconPath = iconPath,
                 previewPath = previewPath,
@@ -787,13 +1062,15 @@ private fun InventoryRowItem(
                     maxLines = 1
                 )
             }
-            IconButton(onClick = onEdit) {
-                Icon(
-                    Icons.Outlined.Edit,
-                    contentDescription = "标注",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (!selectionMode) {
+                IconButton(onClick = onEdit) {
+                    Icon(
+                        Icons.Outlined.Edit,
+                        contentDescription = "标注",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
         if (canActivate || canUninstall) {
@@ -827,6 +1104,10 @@ private fun InventoryRowItem(
 private fun LocalRecordRow(
     rec: LocalAppRecord,
     dateFmt: SimpleDateFormat,
+    selectionMode: Boolean = false,
+    selectable: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     canUninstall: Boolean,
     onUninstall: () -> Unit,
     onRemoveRecord: () -> Unit
@@ -834,9 +1115,21 @@ private fun LocalRecordRow(
     val isWf = rec.kindLabel == "表盘"
     val isMiniApp = !isWf && rec.kindLabel != "固件包"
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { m -> if (selectionMode && selectable) m.clickable { onToggleSelect() } else m }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selectionMode) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onToggleSelect() },
+                enabled = selectable,
+                modifier = Modifier.size(36.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
         AppIconBox(
             iconPath = rec.iconPath,
             previewPath = rec.previewPath,
@@ -863,15 +1156,17 @@ private fun LocalRecordRow(
                 Text(info, style = MaterialTheme.typography.labelSmall, fontFamily = MonoFontFamily, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (canUninstall) {
-            OutlinedButton(
-                onClick = onUninstall,
-                shape = RoundedCornerShape(8.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
-            ) { Text("卸载", style = MaterialTheme.typography.labelSmall) }
-        } else {
-            TextButton(onClick = onRemoveRecord) { Text("移除", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (!selectionMode) {
+            if (canUninstall) {
+                OutlinedButton(
+                    onClick = onUninstall,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
+                ) { Text("卸载", style = MaterialTheme.typography.labelSmall) }
+            } else {
+                TextButton(onClick = onRemoveRecord) { Text("移除", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
         }
     }
 }

@@ -150,6 +150,21 @@ object TransferProtocol {
     }
 
     /**
+     * Picks the BLE Data Length Extension (DLE, 251-byte LL PDU) aligned write payload size
+     * for characteristic 1532 to maximize throughput and avoid wasteful partial radio packets.
+     * - 244 bytes = 1 full 251-byte DLE PDU (251 - 4 L2CAP - 3 ATT)
+     * - 495 bytes = 2 full 251-byte DLE PDUs (502 - 4 L2CAP - 3 ATT, within 512B GATT limit)
+     */
+    fun optimalDataWritePayload(mtu: Int): Int {
+        val maxAtt = ByteUtils.maxAttWritePayload(mtu)
+        return when {
+            maxAtt >= 495 -> 495
+            maxAtt >= 244 -> 244
+            else -> maxAtt
+        }
+    }
+
+    /**
      * Slices the next batch starting at [offset] for up to [chunkLength] bytes,
      * subdivided into GATT write packets fitting within [mtu].
      */
@@ -162,7 +177,7 @@ object TransferProtocol {
         if (offset >= data.size) return emptyList()
         val safeOffset = offset.coerceAtLeast(0)
         val windowEnd = minOf(data.size, safeOffset + chunkLength.coerceAtLeast(20))
-        val maxPacket = ByteUtils.maxAttWritePayload(mtu)
+        val maxPacket = optimalDataWritePayload(mtu)
 
         val packets = ArrayList<ByteArray>()
         var cursor = safeOffset

@@ -80,7 +80,7 @@ object HuamiConstants {
     const val FLAG_ENCRYPTED: Int = 0x08
 
     const val DEFAULT_MTU = 23
-    const val TARGET_MTU = 247
+    const val TARGET_MTU = 517
     const val DEFAULT_TRANSFER_CHUNK_LEN = 8192
     const val AUTH_KEY_LENGTH = 16
 }

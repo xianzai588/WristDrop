@@ -14,8 +14,13 @@ import com.band7.installer.data.DeviceStore
 import com.band7.installer.data.HuamiCloudClient
 import com.band7.installer.data.LocalAppRecord
 import com.band7.installer.model.AuthMode
+import com.band7.installer.model.BatchItemStatus
+import com.band7.installer.model.BatchQueueUtils
+import com.band7.installer.model.BatchUninstallProgress
+import com.band7.installer.model.BatchUninstallTarget
 import com.band7.installer.model.ConnectionState
 import com.band7.installer.model.InstallProgress
+import com.band7.installer.model.InstallQueueItem
 import com.band7.installer.model.InstallerUiState
 import com.band7.installer.model.LogEntry
 import com.band7.installer.model.LogLevel
@@ -28,10 +33,12 @@ import com.band7.installer.protocol.InstallMode
 import com.band7.installer.protocol.InstalledApp
 import com.band7.installer.protocol.InstalledType
 import com.band7.installer.protocol.PackageParser
+import com.band7.installer.protocol.ParsedPackage
 import com.band7.installer.protocol.ZeppOsAppsProtocol
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,7 +91,13 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     )
 
     private var scanJob: Job? = null
+    private var connectJob: Job? = null
     private var installJob: Job? = null
+    private var uninstallJob: Job? = null
+    @Volatile
+    private var batchInstallCancelled: Boolean = false
+    @Volatile
+    private var batchUninstallCancelled: Boolean = false
     private var pendingDeviceConnectAfterPermission: SavedDevice? = null
     private var pendingScanAfterPermission: Boolean = false
     private var lastRawAppsA0: List<InstalledApp> = emptyList()
@@ -184,7 +197,11 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     fun setHighMtuEnabled(enabled: Boolean) {
         deviceStore.setHighMtuEnabled(enabled)
         _uiState.update { it.copy(requestHighMtu = enabled) }
-        addLog(LogLevel.INFO, "CFG", "高 MTU 模式已${if (enabled) "开启 (247)" else "关闭 (23)"}")
+        addLog(
+            LogLevel.INFO,
+            "CFG",
+            "高速传输模式已${if (enabled) "开启 (高 MTU / 2M PHY / 高优先级)" else "关闭 (标准兼容)"}"
+        )
     }
 
     fun setStandaloneAuthEnabled(enabled: Boolean) {
@@ -350,6 +367,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         stopScan()
+        connectJob?.cancel()
+        installJob?.cancel()
+        installJob = null
         lastRawAppsA0 = emptyList()
         lastRawItems26 = emptyList()
         lastWatchfaceIds = emptySet()
@@ -367,29 +387,28 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 installProgress = InstallProgress()
             )
         }
-        viewModelScope.launch {
+        connectJob = viewModelScope.launch {
             bleClient.connectAndAuth(
                 mac = device.mac,
                 authKeyHex = device.authKey.takeIf { it.isNotBlank() },
                 requestHighMtu = _uiState.value.requestHighMtu,
                 allowStandaloneAuth = _uiState.value.allowStandaloneAuth
-            ).onSuccess { (_, authMode) ->
-                _uiState.update { it.copy(authMode = authMode) }
-                val tip = if (authMode == AuthMode.AUTH_KEY) {
-                    "已连接（独立模式）"
+            ).onSuccess { res ->
+                if (res.currentWatchfaceId != null) {
+                    lastCurrentWatchfaceId = res.currentWatchfaceId
+                }
+                _uiState.update {
+                    it.copy(
+                        authMode = res.authMode,
+                        currentWatchfaceIdHex = res.currentWatchfaceId
+                    )
+                }
+                val tip = if (res.authMode == AuthMode.AUTH_KEY) {
+                    "已连接并稳定（独立模式）"
                 } else {
-                    "已连接，不影响官方 App 设置和小爱"
+                    "已连接并稳定，可开始安装"
                 }
                 showToast(tip)
-                // Only query encrypted 0x0023 active watchface in standalone mode (never in coexist mode)
-                if (authMode == AuthMode.AUTH_KEY) {
-                    viewModelScope.launch {
-                        bleClient.queryCurrentWatchface()?.let { wfId ->
-                            lastCurrentWatchfaceId = wfId
-                            _uiState.update { it.copy(currentWatchfaceIdHex = wfId) }
-                        }
-                    }
-                }
             }.onFailure { err ->
                 _uiState.update { it.copy(authMode = AuthMode.NONE) }
                 showToast(err.message ?: "连接失败")
@@ -407,8 +426,14 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun disconnect() {
         val wasFullAuth = _uiState.value.authMode == AuthMode.AUTH_KEY
+        batchInstallCancelled = true
+        batchUninstallCancelled = true
+        connectJob?.cancel()
+        connectJob = null
         installJob?.cancel()
         installJob = null
+        uninstallJob?.cancel()
+        uninstallJob = null
         lastRawAppsA0 = emptyList()
         lastRawItems26 = emptyList()
         lastWatchfaceIds = emptySet()
@@ -423,6 +448,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 installProgress = InstallProgress(),
                 installedApps = emptyList(),
                 currentWatchfaceIdHex = null,
+                isUninstalling = false,
+                batchUninstallProgress = BatchUninstallProgress(),
                 appsStatusHint = null
             )
         }
@@ -477,182 +504,450 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onPackageFilePicked(uri: Uri) {
+        onPackageFilesPicked(listOf(uri), append = false)
+    }
+
+    fun onPackageFilesPicked(uris: List<Uri>, append: Boolean = false) {
+        if (uris.isEmpty()) return
+        if (_uiState.value.installProgress.isActive) {
+            showToast("正在安装中，请等待完成或取消后再修改队列")
+            return
+        }
         viewModelScope.launch {
             val resolver = getApplication<Application>().contentResolver
-            val fileName = withContext(Dispatchers.IO) { queryDisplayName(uri) ?: "package.bin" }
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = resolver.openInputStream(uri)?.use {
-                        readBytesLimited(it, MAX_PACKAGE_FILE_BYTES, "文件超过 32 MB，可能不是小米手环 7 的安装包")
-                    } ?: error("无法读取所选文件")
-                    PackageParser.parse(fileName, bytes).getOrThrow()
+            val parsedList = ArrayList<ParsedPackage>(uris.size)
+            val failedErrors = ArrayList<String>()
+
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    val fileName = queryDisplayName(uri) ?: "package.bin"
+                    val res = runCatching {
+                        val bytes = resolver.openInputStream(uri)?.use {
+                            readBytesLimited(it, MAX_PACKAGE_FILE_BYTES, "文件超过 32 MB，可能不是小米手环 7 的安装包")
+                        } ?: error("无法读取所选文件")
+                        PackageParser.parse(fileName, bytes).getOrThrow()
+                    }
+                    res.onSuccess { parsedList.add(it) }
+                        .onFailure { err ->
+                            failedErrors.add("$fileName: ${err.message ?: "解析失败"}")
+                        }
                 }
             }
-            result.onSuccess { pkg ->
-                _uiState.update {
-                    it.copy(
-                        selectedPackage = pkg,
-                        selectedMode = pkg.detectedMode,
-                        installProgress = InstallProgress()
-                    )
-                }
+
+            if (parsedList.isEmpty()) {
+                val firstErr = failedErrors.firstOrNull() ?: "文件解析失败"
+                addLog(LogLevel.ERROR, "PKG", firstErr)
+                showToast(firstErr)
+                return@launch
+            }
+
+            val existing = _uiState.value.installQueue
+            val merged = BatchQueueUtils.mergeInstallQueue(
+                existing = existing,
+                incoming = parsedList,
+                append = append
+            )
+
+            _uiState.update {
+                val first = merged.queue.firstOrNull()
+                it.copy(
+                    installQueue = merged.queue,
+                    selectedPackage = first?.pkg,
+                    selectedMode = first?.mode ?: InstallMode.WATCHFACE_OR_MB7_BIN,
+                    installProgress = InstallProgress()
+                )
+            }
+
+            if (parsedList.size == 1 && !append && failedErrors.isEmpty()) {
+                val pkg = parsedList.first()
                 addLog(
                     LogLevel.INFO,
                     "PKG",
                     "已加载: ${pkg.fileName} (${ByteUtils.formatSize(pkg.sizeBytes.toLong())}, CRC32=${pkg.crc32Hex}, 模式=${pkg.detectedMode.shortLabel})"
                 )
-            }.onFailure { err ->
-                addLog(LogLevel.ERROR, "PKG", err.message ?: "文件解析失败")
-                showToast(err.message ?: "文件解析失败")
+            } else {
+                addLog(
+                    LogLevel.INFO,
+                    "PKG",
+                    "队列已更新：新增 ${merged.addedCount} 个，共 ${merged.queue.size} 个" +
+                        (if (merged.duplicateCount > 0) "，忽略重复 ${merged.duplicateCount} 个" else "") +
+                        (if (failedErrors.isNotEmpty()) "，解析失败 ${failedErrors.size} 个" else "")
+                )
+                val toast = buildString {
+                    append("已加入 ${merged.addedCount} 个安装包（队列共 ${merged.queue.size} 个）")
+                    if (merged.duplicateCount > 0) append("，跳过 ${merged.duplicateCount} 个重复")
+                    if (failedErrors.isNotEmpty()) append("，${failedErrors.size} 个解析失败")
+                }
+                showToast(toast)
             }
+            failedErrors.forEach { addLog(LogLevel.ERROR, "PKG", it) }
         }
     }
 
     fun selectMode(mode: InstallMode) {
-        _uiState.update { it.copy(selectedMode = mode) }
+        _uiState.update { state ->
+            val updatedQueue = if (state.installQueue.size == 1) {
+                listOf(state.installQueue.first().copy(mode = mode))
+            } else {
+                state.installQueue
+            }
+            state.copy(selectedMode = mode, installQueue = updatedQueue)
+        }
+    }
+
+    fun selectQueueItemMode(itemId: String, mode: InstallMode) {
+        _uiState.update { state ->
+            val updated = state.installQueue.map { item ->
+                if (item.id == itemId) item.copy(mode = mode) else item
+            }
+            val first = updated.firstOrNull()
+            state.copy(
+                installQueue = updated,
+                selectedPackage = first?.pkg,
+                selectedMode = first?.mode ?: state.selectedMode
+            )
+        }
+    }
+
+    fun removeQueueItem(itemId: String) {
+        if (_uiState.value.installProgress.isActive) return
+        _uiState.update { state ->
+            val updated = state.installQueue.filterNot { it.id == itemId }
+            val first = updated.firstOrNull()
+            state.copy(
+                installQueue = updated,
+                selectedPackage = first?.pkg,
+                selectedMode = first?.mode ?: InstallMode.WATCHFACE_OR_MB7_BIN,
+                installProgress = InstallProgress()
+            )
+        }
     }
 
     fun clearPackage() {
-        _uiState.update { it.copy(selectedPackage = null, installProgress = InstallProgress()) }
+        if (_uiState.value.installProgress.isActive) return
+        _uiState.update {
+            it.copy(
+                selectedPackage = null,
+                installQueue = emptyList(),
+                installProgress = InstallProgress()
+            )
+        }
     }
 
-    fun startInstall() {
+    private fun updateQueueItemStatus(itemId: String, status: BatchItemStatus, errorText: String? = null) {
+        _uiState.update { state ->
+            state.copy(
+                installQueue = state.installQueue.map { item ->
+                    if (item.id == itemId) item.copy(status = status, errorText = errorText) else item
+                }
+            )
+        }
+    }
+
+    private fun recordInstalledPackage(pkg: ParsedPackage, mode: InstallMode): String? {
+        if (mode == InstallMode.FIRMWARE_UIHH) return null
+        val normalizedAppId = pkg.appId?.let { raw ->
+            ZeppOsAppsProtocol.parseAppIdInput(raw)?.let { String.format("%08X", it) }
+        }
+        val recordId = UUID.randomUUID().toString()
+        val iconPath = pkg.iconBytes?.let {
+            appRegistry.saveIcon(normalizedAppId ?: recordId, it)
+        }
+        val previewPath = pkg.previewBytes?.let {
+            appRegistry.saveIcon("${normalizedAppId ?: recordId}_preview", it)
+        }
+        val record = LocalAppRecord(
+            id = recordId,
+            name = pkg.displayTitle,
+            fileName = pkg.fileName,
+            description = pkg.appDescription ?: pkg.summary,
+            author = pkg.appAuthor,
+            kindLabel = pkg.kind.label,
+            appIdHex = normalizedAppId,
+            version = pkg.appVersion,
+            sizeBytes = pkg.sizeBytes,
+            modeByte = mode.modeByte.toInt() and 0xFF,
+            iconPath = iconPath,
+            previewPath = previewPath,
+            installedAt = System.currentTimeMillis()
+        )
+        val records = appRegistry.addRecord(record)
+        _uiState.update { it.copy(localAppRecords = records) }
+        return recordId
+    }
+
+    fun startInstall(retryFailedOnly: Boolean = false) {
         val state = _uiState.value
-        val pkg = state.selectedPackage ?: run {
+        val rawQueue = state.installQueue.ifEmpty {
+            state.selectedPackage?.let {
+                listOf(InstallQueueItem(id = UUID.randomUUID().toString(), pkg = it, mode = state.selectedMode))
+            }.orEmpty()
+        }
+        if (rawQueue.isEmpty()) {
             showToast("请先选择要安装的 .bin / .zip / .zab 文件")
+            return
+        }
+        if (state.connectionState.isBusyConnecting) {
+            showToast("正在稳定连接，请稍候...")
             return
         }
         if (state.connectionState != ConnectionState.READY) {
             showToast("请先在「手环」页连接并认证小米手环 7")
             return
         }
-        val mode = state.selectedMode
+
+        val preparedQueue = if (retryFailedOnly) {
+            rawQueue.map { item ->
+                if (item.status == BatchItemStatus.FAILED || item.status == BatchItemStatus.PENDING) {
+                    item.copy(status = BatchItemStatus.PENDING, errorText = null)
+                } else {
+                    item
+                }
+            }
+        } else {
+            rawQueue.map { it.copy(status = BatchItemStatus.PENDING, errorText = null) }
+        }
+
+        val itemsToRun = preparedQueue.filter { it.status == BatchItemStatus.PENDING }
+        if (itemsToRun.isEmpty()) {
+            showToast("队列中没有需要安装的项目")
+            return
+        }
+
+        val isMultiBatch = preparedQueue.size > 1
         val beforeThirdPartyIds = lastRawAppsA0.plus(lastRawItems26)
             .filterNot { Band7SystemApps.isSystemApp(it.appIdHex) }
             .map { it.appIdHex }
             .toSet()
 
+        batchInstallCancelled = false
         installJob?.cancel()
         installJob = viewModelScope.launch {
             _uiState.update {
+                val first = preparedQueue.firstOrNull()
                 it.copy(
-                    installProgress = InstallProgress(
-                        isActive = true,
-                        bytesSent = 0,
-                        totalBytes = pkg.sizeBytes,
-                        stageText = "准备开始..."
-                    )
+                    installQueue = preparedQueue,
+                    selectedPackage = first?.pkg,
+                    selectedMode = first?.mode ?: it.selectedMode
                 )
             }
-            val result = try {
-                bleClient.installPackage(
-                    pkg = pkg,
-                    mode = mode,
-                    onProgress = { sent, total, speed, stage ->
+
+            val totalToRun = itemsToRun.size
+            var succeeded = 0
+            var failed = 0
+            var skipped = 0
+            var lastErrorMsg: String? = null
+            var singleSavedRecordId: String? = null
+            var singlePkgHadNoId = false
+            var connectionLostMidBatch = false
+
+            for ((idx, item) in itemsToRun.withIndex()) {
+                if (batchInstallCancelled) break
+
+                val pkg = item.pkg
+                val mode = item.mode
+                val displayIndex = idx + 1
+
+                // Never auto-flash a firmware package inside a multi-file batch because it reboots the band
+                if (isMultiBatch && mode.isDangerous) {
+                    skipped++
+                    val reason = "固件包会重启手环，已跳过（请单独安装）"
+                    updateQueueItemStatus(item.id, BatchItemStatus.SKIPPED, reason)
+                    addLog(LogLevel.WARN, "BATCH", "跳过固件包: ${pkg.fileName}")
+                    continue
+                }
+
+                updateQueueItemStatus(item.id, BatchItemStatus.INSTALLING, null)
+                _uiState.update {
+                    it.copy(
+                        installProgress = InstallProgress(
+                            isActive = true,
+                            bytesSent = 0,
+                            totalBytes = pkg.sizeBytes,
+                            stageText = if (isMultiBatch) {
+                                "[$displayIndex/$totalToRun] 正在准备 ${pkg.displayTitle}..."
+                            } else {
+                                "准备开始..."
+                            },
+                            batchCurrentIndex = displayIndex,
+                            batchTotalCount = totalToRun,
+                            batchSucceededCount = succeeded,
+                            batchFailedCount = failed,
+                            batchCurrentName = pkg.displayTitle
+                        )
+                    )
+                }
+
+                val result = try {
+                    bleClient.installPackage(
+                        pkg = pkg,
+                        mode = mode,
+                        onProgress = { sent, total, speed, stage ->
+                            _uiState.update {
+                                it.copy(
+                                    installProgress = InstallProgress(
+                                        isActive = true,
+                                        bytesSent = sent,
+                                        totalBytes = total,
+                                        speedBytesPerSec = speed,
+                                        stageText = stage,
+                                        batchCurrentIndex = displayIndex,
+                                        batchTotalCount = totalToRun,
+                                        batchSucceededCount = succeeded,
+                                        batchFailedCount = failed,
+                                        batchCurrentName = pkg.displayTitle
+                                    )
+                                )
+                            }
+                        }
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                }
+
+                if (result.isSuccess) {
+                    succeeded++
+                    val recId = recordInstalledPackage(pkg, mode)
+                    if (!isMultiBatch) {
+                        singleSavedRecordId = recId
+                        singlePkgHadNoId = pkg.appId == null && mode != InstallMode.FIRMWARE_UIHH
+                    }
+                    updateQueueItemStatus(item.id, BatchItemStatus.SUCCEEDED, null)
+
+                    // Cooldown between consecutive packages so Band 7 flash commit settles before next 0xD0
+                    if (displayIndex < totalToRun && !batchInstallCancelled) {
                         _uiState.update {
                             it.copy(
-                                installProgress = InstallProgress(
+                                installProgress = it.installProgress.copy(
                                     isActive = true,
-                                    bytesSent = sent,
-                                    totalBytes = total,
-                                    speedBytesPerSec = speed,
-                                    stageText = stage
+                                    bytesSent = pkg.sizeBytes,
+                                    totalBytes = pkg.sizeBytes,
+                                    speedBytesPerSec = 0f,
+                                    stageText = "已完成 $displayIndex/$totalToRun，正在缓冲准备下一个...",
+                                    batchSucceededCount = succeeded,
+                                    batchFailedCount = failed
                                 )
                             )
                         }
+                        delay(BATCH_INSTALL_COOLDOWN_MS)
                     }
-                )
-            } catch (ce: CancellationException) {
-                throw ce
+                } else {
+                    val errText = result.exceptionOrNull()?.message ?: "安装失败"
+                    if (batchInstallCancelled) {
+                        updateQueueItemStatus(item.id, BatchItemStatus.PENDING, null)
+                        lastErrorMsg = "用户已取消安装"
+                        break
+                    }
+                    failed++
+                    lastErrorMsg = errText
+                    updateQueueItemStatus(item.id, BatchItemStatus.FAILED, errText)
+
+                    val connState = _uiState.value.connectionState
+                    if (connState == ConnectionState.DISCONNECTED || connState == ConnectionState.ERROR) {
+                        connectionLostMidBatch = true
+                        break
+                    }
+                    if (displayIndex < totalToRun) {
+                        delay(800)
+                    }
+                }
             }
-            result.onSuccess {
-                // Save to local install history (skip firmware)
-                var savedRecordId: String? = null
-                if (mode != InstallMode.FIRMWARE_UIHH) {
-                    val normalizedAppId = pkg.appId?.let { raw ->
-                        ZeppOsAppsProtocol.parseAppIdInput(raw)?.let { String.format("%08X", it) }
-                    }
-                    val recordId = UUID.randomUUID().toString()
-                    savedRecordId = recordId
-                    val iconPath = pkg.iconBytes?.let {
-                        appRegistry.saveIcon(normalizedAppId ?: recordId, it)
-                    }
-                    val previewPath = pkg.previewBytes?.let {
-                        appRegistry.saveIcon("${normalizedAppId ?: recordId}_preview", it)
-                    }
-                    val record = LocalAppRecord(
-                        id = recordId,
-                        name = pkg.displayTitle,
-                        fileName = pkg.fileName,
-                        description = pkg.appDescription ?: pkg.summary,
-                        author = pkg.appAuthor,
-                        kindLabel = pkg.kind.label,
-                        appIdHex = normalizedAppId,
-                        version = pkg.appVersion,
-                        sizeBytes = pkg.sizeBytes,
-                        modeByte = mode.modeByte.toInt() and 0xFF,
-                        iconPath = iconPath,
-                        previewPath = previewPath,
-                        installedAt = System.currentTimeMillis()
-                    )
-                    val records = appRegistry.addRecord(record)
-                    _uiState.update { it.copy(localAppRecords = records) }
-                }
 
+            if (!isMultiBatch) {
+                val singlePkg = itemsToRun.first().pkg
+                if (succeeded == 1) {
+                    _uiState.update {
+                        it.copy(
+                            installProgress = InstallProgress(
+                                isActive = false,
+                                bytesSent = singlePkg.sizeBytes,
+                                totalBytes = singlePkg.sizeBytes,
+                                stageText = "安装成功！已记录到「管理」页",
+                                isCompleted = true,
+                                batchCurrentIndex = 1,
+                                batchTotalCount = 1,
+                                batchSucceededCount = 1
+                            )
+                        )
+                    }
+                    showToast("安装完成！")
+                    if (singleSavedRecordId != null && singlePkgHadNoId && beforeThirdPartyIds.isNotEmpty()) {
+                        refreshAndAutoLinkSingle(singleSavedRecordId, beforeThirdPartyIds)
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            installProgress = InstallProgress(
+                                isActive = false,
+                                bytesSent = it.installProgress.bytesSent,
+                                totalBytes = singlePkg.sizeBytes,
+                                stageText = "安装中断",
+                                errorText = lastErrorMsg ?: "安装失败",
+                                batchCurrentIndex = 1,
+                                batchTotalCount = 1,
+                                batchFailedCount = failed
+                            )
+                        )
+                    }
+                    showToast(lastErrorMsg ?: "安装失败")
+                }
+            } else {
+                val allFinished = failed == 0 && !batchInstallCancelled && !connectionLostMidBatch
+                val summary = when {
+                    batchInstallCancelled -> "批量安装已取消（已成功 $succeeded 个，失败 $failed 个）"
+                    connectionLostMidBatch -> "连接已断开，剩余项目已暂停（已成功 $succeeded 个，失败 $failed 个）"
+                    failed == 0 && skipped == 0 -> "批量安装全部完成，共成功 $succeeded 个"
+                    failed == 0 && skipped > 0 -> "批量安装完成：成功 $succeeded 个，跳过固件包 $skipped 个"
+                    else -> "批量安装结束：成功 $succeeded 个，失败 $failed 个" +
+                        if (skipped > 0) "，跳过 $skipped 个" else ""
+                }
                 _uiState.update {
                     it.copy(
                         installProgress = InstallProgress(
                             isActive = false,
-                            bytesSent = pkg.sizeBytes,
-                            totalBytes = pkg.sizeBytes,
-                            stageText = "安装成功！已记录到「管理」页",
-                            isCompleted = true
+                            bytesSent = if (allFinished) 1 else 0,
+                            totalBytes = 1,
+                            stageText = summary,
+                            isCompleted = allFinished,
+                            errorText = if (allFinished) null else summary,
+                            batchCurrentIndex = totalToRun,
+                            batchTotalCount = totalToRun,
+                            batchSucceededCount = succeeded,
+                            batchFailedCount = failed
                         )
                     )
                 }
-                showToast("安装完成！")
-
-                // Best-effort refresh to discover newly assigned App ID if we had none
-                if (mode != InstallMode.FIRMWARE_UIHH && savedRecordId != null && beforeThirdPartyIds.isNotEmpty() && pkg.appId == null) {
-                    bleClient.requestInstalledApps().onSuccess { inv ->
-                        val afterThirdParty = inv.appsFromA0.plus(inv.itemsFrom26)
-                            .filterNot { Band7SystemApps.isSystemApp(it.appIdHex) }
-                            .map { it.appIdHex }
-                            .toSet()
-                        val newIds = afterThirdParty - beforeThirdPartyIds
-                        if (newIds.size == 1) {
-                            val newId = newIds.first()
-                            val updated = appRegistry.linkRecordToAppId(savedRecordId, newId)
-                            _uiState.update { it.copy(localAppRecords = updated) }
-                            addLog(LogLevel.INFO, "REG", "已自动关联新装 ID: $newId")
-                        }
-                        lastRawAppsA0 = inv.appsFromA0
-                        lastRawItems26 = inv.itemsFrom26
-                        lastWatchfaceIds = inv.watchfaceIds
-                        lastCurrentWatchfaceId = inv.currentWatchfaceId
-                        lastWatchfaceQuerySucceeded = inv.watchfaceQuerySucceeded
-                        lastDisplayItemsQuerySucceeded = inv.displayItemsQuerySucceeded
-                        rebuildMergedApps()
-                    }
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        installProgress = InstallProgress(
-                            isActive = false,
-                            bytesSent = it.installProgress.bytesSent,
-                            totalBytes = pkg.sizeBytes,
-                            stageText = "安装中断",
-                            errorText = err.message ?: "安装失败"
-                        )
-                    )
-                }
-                showToast(err.message ?: "安装失败")
+                addLog(if (allFinished) LogLevel.INFO else LogLevel.WARN, "BATCH", summary)
+                showToast(summary)
             }
         }
     }
 
+    private suspend fun refreshAndAutoLinkSingle(savedRecordId: String, beforeThirdPartyIds: Set<String>) {
+        bleClient.requestInstalledApps().onSuccess { inv ->
+            val afterThirdParty = inv.appsFromA0.plus(inv.itemsFrom26)
+                .filterNot { Band7SystemApps.isSystemApp(it.appIdHex) }
+                .map { it.appIdHex }
+                .toSet()
+            val newIds = afterThirdParty - beforeThirdPartyIds
+            if (newIds.size == 1) {
+                val newId = newIds.first()
+                val updated = appRegistry.linkRecordToAppId(savedRecordId, newId)
+                _uiState.update { it.copy(localAppRecords = updated) }
+                addLog(LogLevel.INFO, "REG", "已自动关联新装 ID: $newId")
+            }
+            lastRawAppsA0 = inv.appsFromA0
+            lastRawItems26 = inv.itemsFrom26
+            lastWatchfaceIds = inv.watchfaceIds
+            lastCurrentWatchfaceId = inv.currentWatchfaceId
+            lastWatchfaceQuerySucceeded = inv.watchfaceQuerySucceeded
+            lastDisplayItemsQuerySucceeded = inv.displayItemsQuerySucceeded
+            rebuildMergedApps()
+        }
+    }
+
     fun cancelInstall() {
+        batchInstallCancelled = true
         bleClient.cancelInstall()
         addLog(LogLevel.WARN, "INST", "正在取消安装...")
     }
@@ -776,16 +1071,13 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             showToast("请先在「手环」页连接小米手环 7")
             return
         }
-        viewModelScope.launch {
+        if (_uiState.value.isUninstalling) return
+        uninstallJob = viewModelScope.launch {
             _uiState.update { it.copy(isUninstalling = true) }
             bleClient.deleteInstalledApp(appIdInt)
                 .onSuccess { gotAck ->
-                    lastRawAppsA0 = lastRawAppsA0.filterNot { it.appIdHex.equals(appIdHex, ignoreCase = true) }
-                    lastRawItems26 = lastRawItems26.filterNot { it.appIdHex.equals(appIdHex, ignoreCase = true) }
-                    lastWatchfaceIds = lastWatchfaceIds.filterNot { it.equals(appIdHex, ignoreCase = true) }.toSet()
-                    val updatedRecords = appRegistry.removeRecordByAppId(appIdHex)
-                    _uiState.update { it.copy(localAppRecords = updatedRecords, isUninstalling = false) }
-                    rebuildMergedApps()
+                    removeUninstalledLocally(appIdHex)
+                    _uiState.update { it.copy(isUninstalling = false) }
                     val msg = if (gotAck) "手环已确认卸载 $appIdHex" else "已发送卸载指令 $appIdHex（请查看手环确认是否已移除）"
                     showToast(msg)
                 }
@@ -794,6 +1086,133 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     showToast(err.message ?: "卸载失败")
                 }
         }
+    }
+
+    private fun removeUninstalledLocally(appIdHex: String) {
+        lastRawAppsA0 = lastRawAppsA0.filterNot { it.appIdHex.equals(appIdHex, ignoreCase = true) }
+        lastRawItems26 = lastRawItems26.filterNot { it.appIdHex.equals(appIdHex, ignoreCase = true) }
+        lastWatchfaceIds = lastWatchfaceIds.filterNot { it.equals(appIdHex, ignoreCase = true) }.toSet()
+        val updatedRecords = appRegistry.removeRecordByAppId(appIdHex)
+        _uiState.update { it.copy(localAppRecords = updatedRecords) }
+        rebuildMergedApps()
+    }
+
+    fun uninstallAppsBatch(targets: List<BatchUninstallTarget>) {
+        if (_uiState.value.connectionState != ConnectionState.READY) {
+            showToast("请先在「手环」页连接小米手环 7")
+            return
+        }
+        if (_uiState.value.isUninstalling) return
+        val uniqueTargets = BatchQueueUtils.deduplicateUninstallTargets(targets)
+        if (uniqueTargets.isEmpty()) return
+
+        batchUninstallCancelled = false
+        uninstallJob?.cancel()
+        uninstallJob = viewModelScope.launch {
+            val total = uniqueTargets.size
+            var completed = 0
+            var succeeded = 0
+            var failed = 0
+            var disconnectedMidBatch = false
+
+            _uiState.update {
+                it.copy(
+                    isUninstalling = true,
+                    batchUninstallProgress = BatchUninstallProgress(
+                        isActive = true,
+                        completedCount = 0,
+                        totalCount = total,
+                        currentLabel = uniqueTargets.first().label
+                    )
+                )
+            }
+            addLog(LogLevel.INFO, "BATCH", "开始批量卸载，共 $total 项")
+
+            for ((idx, target) in uniqueTargets.withIndex()) {
+                if (batchUninstallCancelled) break
+                if (_uiState.value.connectionState != ConnectionState.READY) {
+                    disconnectedMidBatch = true
+                    break
+                }
+
+                _uiState.update {
+                    it.copy(
+                        batchUninstallProgress = it.batchUninstallProgress.copy(
+                            isActive = true,
+                            completedCount = completed,
+                            totalCount = total,
+                            succeededCount = succeeded,
+                            failedCount = failed,
+                            currentLabel = target.label
+                        )
+                    )
+                }
+
+                val res = try {
+                    bleClient.deleteInstalledApp(target.appIdInt)
+                } catch (ce: CancellationException) {
+                    throw ce
+                }
+
+                completed++
+                if (res.isSuccess) {
+                    succeeded++
+                    removeUninstalledLocally(target.appIdHex)
+                } else {
+                    failed++
+                    addLog(
+                        LogLevel.ERROR,
+                        "BATCH",
+                        "卸载 ${target.label} (0x${target.appIdHex}) 失败: ${res.exceptionOrNull()?.message}"
+                    )
+                }
+
+                _uiState.update {
+                    it.copy(
+                        batchUninstallProgress = it.batchUninstallProgress.copy(
+                            completedCount = completed,
+                            succeededCount = succeeded,
+                            failedCount = failed
+                        )
+                    )
+                }
+
+                if (idx < uniqueTargets.lastIndex && !batchUninstallCancelled) {
+                    delay(BATCH_UNINSTALL_COOLDOWN_MS)
+                }
+            }
+
+            val summary = when {
+                batchUninstallCancelled -> "批量卸载已停止：已卸载 $succeeded 项" + if (failed > 0) "，失败 $failed 项" else ""
+                disconnectedMidBatch -> "手环连接断开，批量卸载已中断：已卸载 $succeeded 项"
+                failed == 0 -> "批量卸载完成：共卸载 $succeeded 项"
+                else -> "批量卸载结束：成功 $succeeded 项，失败 $failed 项"
+            }
+            _uiState.update {
+                it.copy(
+                    isUninstalling = false,
+                    batchUninstallProgress = BatchUninstallProgress(
+                        isActive = false,
+                        completedCount = completed,
+                        totalCount = total,
+                        succeededCount = succeeded,
+                        failedCount = failed,
+                        summaryText = summary
+                    )
+                )
+            }
+            addLog(if (failed == 0 && !disconnectedMidBatch) LogLevel.INFO else LogLevel.WARN, "BATCH", summary)
+            showToast(summary)
+        }
+    }
+
+    fun cancelBatchUninstall() {
+        batchUninstallCancelled = true
+        addLog(LogLevel.WARN, "BATCH", "正在停止批量卸载...")
+    }
+
+    fun clearBatchUninstallSummary() {
+        _uiState.update { it.copy(batchUninstallProgress = BatchUninstallProgress()) }
     }
 
     private fun readBytesLimited(stream: InputStream, maxBytes: Int, tooLargeMessage: String): ByteArray {
@@ -831,5 +1250,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         private const val MAX_LOGS = 400
         private const val MAX_PACKAGE_FILE_BYTES = 32 * 1024 * 1024
         private const val MAX_LOG_FILE_BYTES = 32 * 1024 * 1024
+        private const val BATCH_INSTALL_COOLDOWN_MS = 1_200L
+        private const val BATCH_UNINSTALL_COOLDOWN_MS = 500L
     }
 }

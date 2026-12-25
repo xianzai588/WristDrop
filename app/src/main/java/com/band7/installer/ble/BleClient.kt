@@ -1,12 +1,14 @@
 package com.band7.installer.ble
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
 import com.band7.installer.model.AuthMode
@@ -67,6 +69,8 @@ class BleClient(
     private var gatt: BluetoothGatt? = null
     private var auth: Huami2021Auth? = null
     private var currentMtu: Int = HuamiConstants.DEFAULT_MTU
+    private var currentTxPhy: Int = BluetoothDevice.PHY_LE_1M
+    private var currentRxPhy: Int = BluetoothDevice.PHY_LE_1M
     private var currentInfo = DeviceInfo()
 
     private var charAuthWrite: BluetoothGattCharacteristic? = null
@@ -80,6 +84,8 @@ class BleClient(
     private var servicesDeferred: CompletableDeferred<Unit>? = null
     @Volatile
     private var mtuDeferred: CompletableDeferred<Int>? = null
+    @Volatile
+    private var phyDeferred: CompletableDeferred<Pair<Int, Int>>? = null
     @Volatile
     private var writeDeferred: CompletableDeferred<Int>? = null
     @Volatile
@@ -112,16 +118,48 @@ class BleClient(
     private var authNotifyEnabled: Boolean = false
 
     @Volatile
+    private var fwControlNotifyEnabled: Boolean = false
+
+    @Volatile
     private var watchfaceSetPending: Boolean = false
 
     @Volatile
     private var isAuthenticated: Boolean = false
 
     @Volatile
+    private var isStabilized: Boolean = false
+
+    @Volatile
+    private var highSpeedEnabled: Boolean = true
+
+    @Volatile
     private var currentAuthMode: AuthMode = AuthMode.NONE
 
     @Volatile
     private var currentAllowStandaloneAuth: Boolean = false
+
+    data class ConnectResult(
+        val deviceInfo: DeviceInfo,
+        val authMode: AuthMode,
+        val currentWatchfaceId: String? = null
+    )
+
+    private enum class HandshakeStep {
+        WAIT_D0_PARAMS,
+        WAIT_D1_PREPARE,
+        WAIT_D2_INFO,
+        WAIT_D3_START,
+        STREAMING_D4,
+        WAIT_D5_VERIFY,
+        WAIT_D6_FINALIZE,
+        WAIT_REBOOT
+    }
+
+    private fun phyLabel(phy: Int): String = when (phy) {
+        BluetoothDevice.PHY_LE_2M -> "2M"
+        BluetoothDevice.PHY_LE_CODED -> "Coded"
+        else -> "1M"
+    }
 
     private fun updateAuthMode(mode: AuthMode) {
         currentAuthMode = mode
@@ -154,8 +192,12 @@ class BleClient(
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     onLog(LogLevel.WARN, "GATT", "连接已断开 (status=$status)")
                     isAuthenticated = false
+                    isStabilized = false
                     authNotifyEnabled = false
+                    fwControlNotifyEnabled = false
                     watchfaceSetPending = false
+                    currentTxPhy = BluetoothDevice.PHY_LE_1M
+                    currentRxPhy = BluetoothDevice.PHY_LE_1M
                     updateAuthMode(AuthMode.NONE)
                     encoder.reset()
                     decoder.reset()
@@ -183,6 +225,20 @@ class BleClient(
             currentMtu = resolved
             encoder.updateMtu(resolved)
             mtuDeferred?.complete(resolved)
+        }
+
+        override fun onPhyUpdate(g: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {
+            if (g !== gatt) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                currentTxPhy = txPhy
+                currentRxPhy = rxPhy
+                onLog(LogLevel.INFO, "PHY", "PHY 已切换: TX=${phyLabel(txPhy)}, RX=${phyLabel(rxPhy)}")
+                currentInfo = currentInfo.copy(phy2M = txPhy == BluetoothDevice.PHY_LE_2M)
+                onDeviceInfoChanged(currentInfo)
+            } else {
+                onLog(LogLevel.WARN, "PHY", "PHY 协商保持原速率 (status=$status, TX=${phyLabel(txPhy)})")
+            }
+            phyDeferred?.complete(currentTxPhy to currentRxPhy)
         }
 
         override fun onCharacteristicWrite(
@@ -361,7 +417,7 @@ class BleClient(
         authKeyHex: String?,
         requestHighMtu: Boolean,
         allowStandaloneAuth: Boolean = false
-    ): Result<Pair<DeviceInfo, AuthMode>> {
+    ): Result<ConnectResult> {
         disconnect()
         val myGen = connectionGeneration.incrementAndGet()
         return try {
@@ -376,28 +432,36 @@ class BleClient(
 
             auth = if (cleanKey.isNotEmpty()) Huami2021Auth(cleanKey) else null
             currentAllowStandaloneAuth = allowStandaloneAuth
+            highSpeedEnabled = requestHighMtu
             appsServiceEncrypted = false
             updateAuthMode(AuthMode.NONE)
             authNotifyEnabled = false
+            fwControlNotifyEnabled = false
+            isStabilized = false
             watchfaceSetPending = false
             currentMtu = HuamiConstants.DEFAULT_MTU
-            currentInfo = DeviceInfo(mtu = currentMtu)
+            currentTxPhy = BluetoothDevice.PHY_LE_1M
+            currentRxPhy = BluetoothDevice.PHY_LE_1M
+            currentInfo = DeviceInfo(mtu = currentMtu, phy2M = false)
             encoder.reset()
             encoder.updateMtu(currentMtu)
             decoder.reset()
             decoder.clearSessionKey()
 
             onStateChanged(ConnectionState.CONNECTING, "正在通过蓝牙地址直连 $normalizedMac ...")
-            onLog(LogLevel.INFO, "BLE", "开始直连 $normalizedMac (AuthKey=${if (cleanKey.isNotEmpty()) "已提供" else "免密兼容模式"})")
+            onLog(LogLevel.INFO, "BLE", "开始直连 $normalizedMac (AuthKey=${if (cleanKey.isNotEmpty()) "已提供" else "免密兼容模式"}, 高速=$requestHighMtu)")
 
             val connD = CompletableDeferred<Unit>()
             connectDeferred = connD
-            gatt = device.connectGatt(context, false, gattCallback, android.bluetooth.BluetoothDevice.TRANSPORT_LE)
+            gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
             try {
                 withTimeout(15_000) { connD.await() }
             } finally {
                 if (connectDeferred === connD) connectDeferred = null
             }
+
+            // Short settle after ACL/GATT connect before service discovery to avoid stack races
+            delay(150)
 
             onStateChanged(ConnectionState.NEGOTIATING, "正在发现 GATT 服务...")
             val svcD = CompletableDeferred<Unit>()
@@ -422,32 +486,32 @@ class BleClient(
             charFwData = fwSvc.getCharacteristic(HuamiConstants.UUID_CHAR_FIRMWARE_DATA)
                 ?: error("未找到传输数据特征 (1532)")
 
-            // Request high MTU first for fast authentication and file transfer
+            // Request high MTU & LE 2M PHY for faster transfer
             if (requestHighMtu) {
-                onStateChanged(ConnectionState.NEGOTIATING, "正在协商高 MTU (${HuamiConstants.TARGET_MTU})...")
-                val mD = CompletableDeferred<Int>()
-                mtuDeferred = mD
-                try {
-                    if (g.requestMtu(HuamiConstants.TARGET_MTU)) {
-                        currentMtu = withTimeoutOrNull(4_000) { mD.await() } ?: HuamiConstants.DEFAULT_MTU
-                    }
-                } finally {
-                    if (mtuDeferred === mD) mtuDeferred = null
+                delay(100)
+                onStateChanged(ConnectionState.NEGOTIATING, "正在协商高速传输参数...")
+                currentMtu = negotiateHighMtu(g)
+                if (adapter.isLe2MPhySupported) {
+                    requestLe2MPhy(g)
                 }
             }
-            currentInfo = currentInfo.copy(mtu = currentMtu)
+            currentInfo = currentInfo.copy(
+                mtu = currentMtu,
+                phy2M = currentTxPhy == BluetoothDevice.PHY_LE_2M
+            )
             onDeviceInfoChanged(currentInfo)
 
             // Subscribe to 1531 first. Avoid touching 0017 unless we actually need it,
             // so we don't interfere with an active Mi Fitness / Zepp Life session.
             setNotify(charFwControl!!, true)
-            delay(120)
+            fwControlNotifyEnabled = true
+            delay(150)
 
             // Coexistence-first: always probe whether the band already has an active
             // authenticated session (established by Mi Fitness / Zepp Life).
             // Never silently run 0x0082 ECDH on a shared BLE ACL link, because that
             // overwrites the official app's session key and breaks its settings & XiaoAI.
-            onStateChanged(ConnectionState.AUTHENTICATING, "正在连接手环...")
+            onStateChanged(ConnectionState.AUTHENTICATING, "正在验证手环会话...")
             var probeOk = probeExistingSession()
             if (!probeOk) {
                 delay(400)
@@ -467,8 +531,19 @@ class BleClient(
                 error("未检测到官方 App 连接手环。请先打开「小米运动健康」或「Zepp Life」确认手环已连接，再回来点「连接」")
             }
 
-            // Read basic device metadata (non-fatal if any field fails)
+            // Stabilization phase: finish all post-connect reads & verify the 1531 transfer
+            // channel is settled and responsive before allowing the user to start an install.
+            onStateChanged(ConnectionState.STABILIZING, "正在稳定连接与传输通道...")
             readDeviceInfo()
+
+            val currentWfId = if (currentAuthMode == AuthMode.AUTH_KEY) {
+                queryCurrentWatchface()
+            } else {
+                null
+            }
+
+            stabilizeTransferChannel()
+            isStabilized = true
 
             if (connectionGeneration.get() != myGen) {
                 throw CancellationException("连接已被新操作取代")
@@ -479,7 +554,7 @@ class BleClient(
                 "已连接 · 不影响官方设置和小爱"
             }
             onStateChanged(ConnectionState.READY, readyMsg)
-            Result.success(currentInfo to currentAuthMode)
+            Result.success(ConnectResult(currentInfo, currentAuthMode, currentWfId))
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
@@ -489,6 +564,118 @@ class BleClient(
                 disconnectInternal()
             }
             Result.failure(err)
+        }
+    }
+
+    private suspend fun negotiateHighMtu(g: BluetoothGatt): Int {
+        var resolved = HuamiConstants.DEFAULT_MTU
+        for (attempt in 1..2) {
+            val mD = CompletableDeferred<Int>()
+            mtuDeferred = mD
+            val requested = try {
+                if (g.requestMtu(HuamiConstants.TARGET_MTU)) {
+                    withTimeoutOrNull(4_000) { mD.await() }
+                } else {
+                    onLog(LogLevel.WARN, "MTU", "第 $attempt 次请求高 MTU 被系统拒绝")
+                    null
+                }
+            } finally {
+                if (mtuDeferred === mD) mtuDeferred = null
+            }
+            if (requested != null && requested > HuamiConstants.DEFAULT_MTU) {
+                resolved = requested
+                break
+            }
+            if (attempt < 2) delay(200)
+        }
+        return resolved
+    }
+
+    private suspend fun requestLe2MPhy(g: BluetoothGatt) {
+        val pD = CompletableDeferred<Pair<Int, Int>>()
+        phyDeferred = pD
+        try {
+            onLog(LogLevel.INFO, "PHY", "正在请求 LE 2M PHY 高速链路...")
+            g.setPreferredPhy(
+                BluetoothDevice.PHY_LE_2M_MASK,
+                BluetoothDevice.PHY_LE_2M_MASK,
+                BluetoothDevice.PHY_OPTION_NO_PREFERRED
+            )
+            withTimeoutOrNull(1_500) { pD.await() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            onLog(LogLevel.WARN, "PHY", "请求 2M PHY 跳过: ${err.message}")
+        } finally {
+            if (phyDeferred === pD) phyDeferred = null
+        }
+    }
+
+    /**
+     * Waits for BLE link-layer updates and the band's 1531 state machine (which just handled
+     * the 0xD2 session probe) to settle, then verifies 0xD0 responds cleanly before READY.
+     */
+    private suspend fun stabilizeTransferChannel() {
+        val control = charFwControl ?: return
+        // Give the Bluetooth stack & Band 7 time to settle after MTU/PHY/0xD2 probe
+        delay(750)
+
+        val ch = Channel<ByteArray>(Channel.BUFFERED)
+        fwControlChannel = ch
+        try {
+            var verifiedChunkLen: Int? = null
+            for (attempt in 1..3) {
+                while (ch.tryReceive().isSuccess) {
+                    // Discard any late notifications from the earlier 0xD2 probe
+                }
+                onLog(LogLevel.TX, "1531", "D0 (链路稳定校验 #$attempt)")
+                val wrote = runCatching {
+                    writeCharacteristic(control, TransferProtocol.buildRequestParameters(), withResponse = true)
+                }
+                if (wrote.isFailure) {
+                    onLog(LogLevel.WARN, "STAB", "校验写入失败 (#$attempt): ${wrote.exceptionOrNull()?.message}")
+                    if (attempt < 3) delay(600)
+                    continue
+                }
+
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (System.currentTimeMillis() < deadline) {
+                    val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(50L)
+                    val resp = withTimeoutOrNull(remaining) { ch.receive() } ?: break
+                    when (val evt = TransferProtocol.parseControlNotification(resp)) {
+                        is TransferProtocol.ControlEvent.ParametersReady -> {
+                            verifiedChunkLen = evt.chunkLength
+                            break
+                        }
+                        TransferProtocol.ControlEvent.InfoAccepted -> {
+                            // Stale reply from earlier 0xD2 session probe — ignore and keep waiting
+                            onLog(LogLevel.WARN, "STAB", "忽略探测残留回执 (10 D2 01)")
+                        }
+                        is TransferProtocol.ControlEvent.Error -> {
+                            onLog(LogLevel.WARN, "STAB", "稳定校验收到临时状态 (#$attempt): ${evt.message}")
+                            break
+                        }
+                        else -> Unit
+                    }
+                }
+                if (verifiedChunkLen != null) {
+                    val packetSize = TransferProtocol.optimalDataWritePayload(currentMtu)
+                    onLog(
+                        LogLevel.INFO,
+                        "STAB",
+                        "连接已稳定 (MTU=$currentMtu, 包长=${packetSize}B, 分块=${verifiedChunkLen}B, PHY=${phyLabel(currentTxPhy)})"
+                    )
+                    delay(250)
+                    return
+                }
+                if (attempt < 3) {
+                    delay(600)
+                }
+            }
+            onLog(LogLevel.WARN, "STAB", "0xD0 预检未返回，已额外等待链路静默后放行")
+            delay(500)
+        } finally {
+            if (fwControlChannel === ch) fwControlChannel = null
         }
     }
 
@@ -595,36 +782,67 @@ class BleClient(
         onProgress: (sentBytes: Int, totalBytes: Int, speedBps: Float, stage: String) -> Unit
     ): Result<Unit> {
         cancelInstallRequested = false
-        if (gatt == null || charFwControl == null || charFwData == null) {
+        val g = gatt
+        if (g == null || charFwControl == null || charFwData == null) {
             return Result.failure(IllegalStateException("手环未连接"))
         }
         if (!isAuthenticated) {
-            return Result.failure(IllegalStateException("尚未完成 AuthKey 认证"))
+            return Result.failure(IllegalStateException("尚未完成身份认证"))
+        }
+        if (!isStabilized) {
+            return Result.failure(IllegalStateException("连接正在稳定中，请稍候再试"))
         }
 
         val data = pkg.payload
         val totalSize = data.size
         val crc32 = pkg.crc32
         var reAuthAttempts = 0
+        var boostedPriority = false
 
         val channel = Channel<ByteArray>(Channel.BUFFERED)
         fwControlChannel = channel
 
         return try {
             onStateChanged(ConnectionState.INSTALLING, "正在准备传输 (${mode.shortLabel})...")
-            onProgress(0, totalSize, 0f, "正在读取手环传输参数 (0xD0)...")
+            onProgress(0, totalSize, 0f, "正在准备高速传输通道...")
 
-            // Some Band 7 firmwares stall if 0017 notifications flood during 1532 transfer.
-            // Request parameters first while 1531 notify is active.
-            setNotify(charFwControl!!, true)
+            // Only write CCCD if 1531 notify is not already active; avoids redundant GATT traffic
+            if (!fwControlNotifyEnabled) {
+                setNotify(charFwControl!!, true)
+                fwControlNotifyEnabled = true
+                delay(120)
+            }
+
+            // Switch BLE connection interval to HIGH priority (11.25–15ms vs 30–100ms+ idle)
+            // before starting handshake so the link update settles during D0..D3.
+            if (highSpeedEnabled) {
+                boostedPriority = runCatching {
+                    g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                }.getOrDefault(false)
+                onLog(
+                    LogLevel.INFO,
+                    "SPEED",
+                    "高速传输链路: priority=${if (boostedPriority) "HIGH" else "DEFAULT"}, MTU=$currentMtu, 包长=${TransferProtocol.optimalDataWritePayload(currentMtu)}B, PHY=${phyLabel(currentTxPhy)}"
+                )
+                if (boostedPriority) {
+                    delay(150)
+                }
+            }
+
+            while (channel.tryReceive().isSuccess) {
+                // Drain any stray notifications before starting handshake
+            }
 
             var chunkLength = HuamiConstants.DEFAULT_TRANSFER_CHUNK_LEN
             var transferStartMs = 0L
             var lastProgressMs = 0L
             var sentBytes = 0
             var transferStage = TransferProtocol.TransferStage.TRANSFER
+            var step = HandshakeStep.WAIT_D0_PARAMS
+            var d0Retries = 0
 
             // Step 1: Request parameters (0xD0)
+            onProgress(0, totalSize, 0f, "正在读取手环传输参数 (0xD0)...")
             onLog(LogLevel.TX, "1531", "D0 (请求传输参数)")
             writeCharacteristic(charFwControl!!, TransferProtocol.buildRequestParameters(), withResponse = true)
 
@@ -633,26 +851,51 @@ class BleClient(
                     error("用户已取消安装")
                 }
 
-                val timeoutMs = TransferProtocol.responseTimeoutMs(transferStage, totalSize)
+                val timeoutMs = if (step == HandshakeStep.WAIT_D0_PARAMS) {
+                    4_500L
+                } else {
+                    TransferProtocol.responseTimeoutMs(transferStage, totalSize)
+                }
                 val rawResp = withTimeoutOrNull(timeoutMs) { channel.receive() }
-                    ?: if (transferStage == TransferProtocol.TransferStage.TRANSFER) {
+                if (rawResp == null) {
+                    if (step == HandshakeStep.WAIT_D0_PARAMS && d0Retries < 2) {
+                        d0Retries++
+                        onLog(LogLevel.WARN, "INST", "0xD0 暂未响应，500ms 后自动重试 ($d0Retries/2)...")
+                        onProgress(0, totalSize, 0f, "正在重试握手 (0xD0 #$d0Retries)...")
+                        delay(500)
+                        while (channel.tryReceive().isSuccess) { /* drain */ }
+                        writeCharacteristic(charFwControl!!, TransferProtocol.buildRequestParameters(), withResponse = true)
+                        continue@loop
+                    }
+                    if (transferStage == TransferProtocol.TransferStage.TRANSFER) {
                         error("等待手环响应超时，请确保手环靠近手机且未息屏断开")
                     } else {
                         error("等待手环${transferStage.label}超时（已等待 ${timeoutMs / 1000} 秒），请先查看手环是否已完成安装")
                     }
+                }
                 if (cancelInstallRequested) {
                     error("用户已取消安装")
                 }
 
                 when (val evt = TransferProtocol.parseControlNotification(rawResp)) {
                     is TransferProtocol.ControlEvent.ParametersReady -> {
+                        if (step != HandshakeStep.WAIT_D0_PARAMS) {
+                            onLog(LogLevel.WARN, "1531", "忽略非预期阶段的 D0 回执 (step=$step)")
+                            continue@loop
+                        }
                         chunkLength = evt.chunkLength
+                        step = HandshakeStep.WAIT_D1_PREPARE
                         onLog(LogLevel.INFO, "INST", "手环协商分块大小: $chunkLength 字节")
                         onProgress(0, totalSize, 0f, "正在发送准备指令 (0xD1)...")
                         writeCharacteristic(charFwControl!!, TransferProtocol.buildPrepareD1(), withResponse = true)
                     }
 
                     TransferProtocol.ControlEvent.PreparedD1 -> {
+                        if (step != HandshakeStep.WAIT_D1_PREPARE) {
+                            onLog(LogLevel.WARN, "1531", "忽略非预期阶段的 D1 回执 (step=$step)")
+                            continue@loop
+                        }
+                        step = HandshakeStep.WAIT_D2_INFO
                         val infoCmd = TransferProtocol.buildFileInfo(
                             modeByte = mode.modeByte,
                             fileSize = totalSize,
@@ -669,13 +912,28 @@ class BleClient(
                     }
 
                     TransferProtocol.ControlEvent.InfoAccepted -> {
+                        if (step != HandshakeStep.WAIT_D2_INFO) {
+                            onLog(LogLevel.WARN, "1531", "忽略非预期阶段的 D2 回执 (step=$step)")
+                            continue@loop
+                        }
+                        step = HandshakeStep.WAIT_D3_START
                         onLog(LogLevel.TX, "1531", "D3 01 (请求开始写入)")
                         onProgress(0, totalSize, 0f, "正在申请手环存储空间 (0xD3)...")
                         writeCharacteristic(charFwControl!!, TransferProtocol.buildStartTransfer(), withResponse = true)
                     }
 
                     TransferProtocol.ControlEvent.TransferStarted -> {
-                        onLog(LogLevel.INFO, "INST", "开始写入数据，共 $totalSize 字节 (MTU=$currentMtu)")
+                        if (step != HandshakeStep.WAIT_D3_START) {
+                            onLog(LogLevel.WARN, "1531", "忽略非预期阶段的 D3 回执 (step=$step)")
+                            continue@loop
+                        }
+                        step = HandshakeStep.STREAMING_D4
+                        val packetBytes = TransferProtocol.optimalDataWritePayload(currentMtu)
+                        onLog(
+                            LogLevel.INFO,
+                            "INST",
+                            "开始写入数据，共 $totalSize 字节 (MTU=$currentMtu, 包长=${packetBytes}B, 分块=${chunkLength}B, PHY=${phyLabel(currentTxPhy)})"
+                        )
                         transferStartMs = System.currentTimeMillis()
                         lastProgressMs = transferStartMs
                         sendDataWindow(data, 0, chunkLength)
@@ -684,6 +942,9 @@ class BleClient(
                     }
 
                     is TransferProtocol.ControlEvent.ProgressAck -> {
+                        if (step != HandshakeStep.STREAMING_D4) {
+                            continue@loop
+                        }
                         val offset = evt.offsetBytes.coerceIn(0, totalSize)
                         val now = System.currentTimeMillis()
                         val elapsedSec = ((now - transferStartMs).coerceAtLeast(1L)) / 1000f
@@ -692,8 +953,9 @@ class BleClient(
                         if (offset >= totalSize) {
                             if (transferStage == TransferProtocol.TransferStage.TRANSFER) {
                                 transferStage = TransferProtocol.TransferStage.VERIFY_D5
+                                step = HandshakeStep.WAIT_D5_VERIFY
                                 onProgress(totalSize, totalSize, speed, "数据传输完成，正在校验 (0xD5)...")
-                                onLog(LogLevel.TX, "1531", "D5 (传输完成)")
+                                onLog(LogLevel.TX, "1531", "D5 (传输完成，平均速度 ${ByteUtils.formatSize(speed.toLong())}/s)")
                                 writeCharacteristic(charFwControl!!, TransferProtocol.buildCompleteTransfer(), withResponse = true)
                             }
                         } else if (transferStage == TransferProtocol.TransferStage.TRANSFER) {
@@ -706,7 +968,12 @@ class BleClient(
                     }
 
                     TransferProtocol.ControlEvent.TransferCompleteAck -> {
+                        if (step != HandshakeStep.WAIT_D5_VERIFY) {
+                            onLog(LogLevel.WARN, "1531", "忽略非预期阶段的 D5 回执 (step=$step)")
+                            continue@loop
+                        }
                         transferStage = TransferProtocol.TransferStage.FINALIZE_D6
+                        step = HandshakeStep.WAIT_D6_FINALIZE
                         val finalizeWaitSec =
                             TransferProtocol.responseTimeoutMs(transferStage, totalSize) / 1000
                         val finalizeStageText = if (totalSize >= 1024 * 1024) {
@@ -720,7 +987,12 @@ class BleClient(
                     }
 
                     TransferProtocol.ControlEvent.Finalized -> {
+                        if (step != HandshakeStep.WAIT_D6_FINALIZE) {
+                            onLog(LogLevel.WARN, "1531", "忽略非预期阶段的 D6 回执 (step=$step)")
+                            continue@loop
+                        }
                         if (mode == InstallMode.FIRMWARE_UIHH) {
+                            step = HandshakeStep.WAIT_REBOOT
                             onLog(LogLevel.TX, "1531", "05 (固件升级重启手环)")
                             runCatching {
                                 writeCharacteristic(charFwControl!!, TransferProtocol.buildReboot(), withResponse = true)
@@ -748,11 +1020,21 @@ class BleClient(
                         onProgress(0, totalSize, 0f, "连接已断开，正在自动恢复...")
                         performAuthInternal()
                         transferStage = TransferProtocol.TransferStage.TRANSFER
+                        step = HandshakeStep.WAIT_D0_PARAMS
+                        d0Retries = 0
                         onStateChanged(ConnectionState.INSTALLING, "已恢复连接，继续安装...")
                         writeCharacteristic(charFwControl!!, TransferProtocol.buildRequestParameters(), withResponse = true)
                     }
 
                     is TransferProtocol.ControlEvent.Error -> {
+                        if (step == HandshakeStep.WAIT_D0_PARAMS && d0Retries < 2) {
+                            d0Retries++
+                            onLog(LogLevel.WARN, "INST", "0xD0 返回临时状态 (${evt.message})，500ms 后重试 ($d0Retries/2)...")
+                            delay(500)
+                            while (channel.tryReceive().isSuccess) { /* drain */ }
+                            writeCharacteristic(charFwControl!!, TransferProtocol.buildRequestParameters(), withResponse = true)
+                            continue@loop
+                        }
                         error(evt.message)
                     }
 
@@ -773,6 +1055,11 @@ class BleClient(
             }
             Result.failure(err)
         } finally {
+            if (boostedPriority) {
+                runCatching {
+                    gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+                }
+            }
             if (fwControlChannel === channel) fwControlChannel = null
             cancelInstallRequested = false
         }
@@ -788,7 +1075,11 @@ class BleClient(
             return Result.failure(IllegalStateException("手环未连接"))
         }
         return runCatching {
+            isStabilized = false
             performAuthInternal()
+            onStateChanged(ConnectionState.STABILIZING, "正在稳定连接与传输通道...")
+            stabilizeTransferChannel()
+            isStabilized = true
             onStateChanged(ConnectionState.READY, "重新认证成功，已就绪")
         }.onFailure { err ->
             onLog(LogLevel.ERROR, "AUTH", err.message ?: "重新认证失败")
@@ -1021,10 +1312,18 @@ class BleClient(
         val target = charFwData ?: error("数据特征 1532 不可用")
         val canWriteNoResponse =
             (target.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        val writeType = if (canWriteNoResponse) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
         val packets = TransferProtocol.sliceWindow(data, offset, chunkLength, currentMtu)
-        for (pkt in packets) {
-            if (cancelInstallRequested) error("用户已取消安装")
-            writeCharacteristic(target, pkt, withResponse = !canWriteNoResponse)
+        gattMutex.withLock {
+            val g = gatt ?: error("GATT 已断开")
+            for (pkt in packets) {
+                if (cancelInstallRequested) error("用户已取消安装")
+                writeCharacteristicLocked(g, target, pkt, writeType)
+            }
         }
     }
 
@@ -1047,38 +1346,65 @@ class BleClient(
         value: ByteArray,
         withResponse: Boolean
     ) {
+        val writeType = if (withResponse) {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        }
         gattMutex.withLock {
             val g = gatt ?: error("GATT 已断开")
-            val writeType = if (withResponse) {
-                BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            } else {
-                BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-            }
+            writeCharacteristicLocked(g, char, value, writeType)
+        }
+    }
+
+    private suspend fun writeCharacteristicLocked(
+        g: BluetoothGatt,
+        char: BluetoothGattCharacteristic,
+        value: ByteArray,
+        writeType: Int
+    ) {
+        val backoffsMs = longArrayOf(20L, 40L, 80L, 120L, 160L, 200L)
+        var lastErrorCode = -1
+        for (attempt in 0..backoffsMs.size) {
+            if (gatt !== g) error("GATT 已断开")
             val d = CompletableDeferred<Int>()
             writeDeferred = d
 
-            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(char, value, writeType) == BluetoothGatt.GATT_SUCCESS
+            val started: Boolean
+            val retryableBusy: Boolean
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val code = g.writeCharacteristic(char, value, writeType)
+                lastErrorCode = code
+                started = code == BluetoothStatusCodes.SUCCESS
+                retryableBusy = code == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
             } else {
                 @Suppress("DEPRECATION")
                 char.writeType = writeType
                 @Suppress("DEPRECATION")
                 char.value = value
                 @Suppress("DEPRECATION")
-                g.writeCharacteristic(char)
+                started = g.writeCharacteristic(char)
+                retryableBusy = !started
             }
-            if (!started) {
-                if (writeDeferred === d) writeDeferred = null
-                error("BLE 写入请求被系统拒绝 (${char.uuid.toString().substring(4, 8)})")
+
+            if (started) {
+                val status = try {
+                    withTimeout(5_000) { d.await() }
+                } finally {
+                    if (writeDeferred === d) writeDeferred = null
+                }
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    error("BLE 写入失败 (status=$status)")
+                }
+                return
             }
-            val status = try {
-                withTimeout(5_000) { d.await() }
-            } finally {
-                if (writeDeferred === d) writeDeferred = null
+
+            if (writeDeferred === d) writeDeferred = null
+            if (!retryableBusy || attempt == backoffsMs.size) {
+                val suffix = if (lastErrorCode >= 0) ", code=$lastErrorCode" else ""
+                error("BLE 写入请求被系统拒绝 (${char.uuid.toString().substring(4, 8)}$suffix)")
             }
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                error("BLE 写入失败 (status=$status)")
-            }
+            delay(backoffsMs[attempt])
         }
     }
 
@@ -1094,27 +1420,40 @@ class BleClient(
             } else {
                 BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE
             }
-            val d = CompletableDeferred<Int>()
-            descriptorDeferred = d
-            val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeDescriptor(cccd, value) == BluetoothGatt.GATT_SUCCESS
-            } else {
-                @Suppress("DEPRECATION")
-                cccd.value = value
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(cccd)
-            }
-            if (!started) {
+            val backoffsMs = longArrayOf(40L, 80L, 120L, 160L)
+            for (attempt in 0..backoffsMs.size) {
+                if (gatt !== g) error("GATT 已断开")
+                val d = CompletableDeferred<Int>()
+                descriptorDeferred = d
+                val started: Boolean
+                val retryableBusy: Boolean
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val code = g.writeDescriptor(cccd, value)
+                    started = code == BluetoothStatusCodes.SUCCESS
+                    retryableBusy = code == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    cccd.value = value
+                    @Suppress("DEPRECATION")
+                    started = g.writeDescriptor(cccd)
+                    retryableBusy = !started
+                }
+                if (started) {
+                    val status = try {
+                        withTimeout(5_000) { d.await() }
+                    } finally {
+                        if (descriptorDeferred === d) descriptorDeferred = null
+                    }
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        error("CCCD 确认失败 (status=$status)")
+                    }
+                    return
+                }
                 if (descriptorDeferred === d) descriptorDeferred = null
-                error("写入 CCCD 失败")
-            }
-            val status = try {
-                withTimeout(5_000) { d.await() }
-            } finally {
-                if (descriptorDeferred === d) descriptorDeferred = null
-            }
-            if (status != BluetoothGatt.GATT_SUCCESS) {
-                error("CCCD 确认失败 (status=$status)")
+                if (!retryableBusy || attempt == backoffsMs.size) {
+                    error("写入 CCCD 失败")
+                }
+                delay(backoffsMs[attempt])
             }
         }
     }
@@ -1149,6 +1488,7 @@ class BleClient(
         connectDeferred?.completeExceptionally(ex); connectDeferred = null
         servicesDeferred?.completeExceptionally(ex); servicesDeferred = null
         mtuDeferred?.complete(currentMtu); mtuDeferred = null
+        phyDeferred?.complete(currentTxPhy to currentRxPhy); phyDeferred = null
         writeDeferred?.completeExceptionally(ex); writeDeferred = null
         descriptorDeferred?.completeExceptionally(ex); descriptorDeferred = null
         readDeferred?.complete(null); readDeferred = null
@@ -1166,9 +1506,13 @@ class BleClient(
         watchfaceSetTimeoutJob?.cancel()
         watchfaceSetTimeoutJob = null
         isAuthenticated = false
+        isStabilized = false
         authNotifyEnabled = false
+        fwControlNotifyEnabled = false
         watchfaceSetPending = false
         appsServiceEncrypted = false
+        currentTxPhy = BluetoothDevice.PHY_LE_1M
+        currentRxPhy = BluetoothDevice.PHY_LE_1M
         encoder.reset()
         decoder.reset()
         updateAuthMode(AuthMode.NONE)
