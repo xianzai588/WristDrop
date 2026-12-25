@@ -213,29 +213,63 @@ function renderHome() {
     press_color: CLR_ORANGE_DARK,
     color: CLR_TEXT,
     text_size: 16,
-    text: "扫描残留文件",
+    text: "深度残留扫描",
     click_func: function () {
       hmApp.gotoPage({ url: "page/scan" });
     }
   });
-  y += 54;
+  y += 52;
 
   hmUI.createWidget(hmUI.widget.BUTTON, {
     x: PAD_X,
     y: y,
     w: CONTENT_W,
-    h: 44,
+    h: 42,
     radius: 14,
     normal_color: CLR_CARD,
     press_color: CLR_BORDER,
     color: CLR_TEXT,
-    text_size: 16,
+    text_size: 15,
+    text: "全盘目录透视",
+    click_func: function () {
+      hmApp.gotoPage({ url: "page/storage" });
+    }
+  });
+  y += 50;
+
+  hmUI.createWidget(hmUI.widget.BUTTON, {
+    x: PAD_X,
+    y: y,
+    w: CONTENT_W,
+    h: 42,
+    radius: 14,
+    normal_color: CLR_CARD,
+    press_color: CLR_BORDER,
+    color: CLR_TEXT,
+    text_size: 15,
     text: "小程序占用排行",
     click_func: function () {
       hmApp.gotoPage({ url: "page/apps" });
     }
   });
-  y += 54;
+  y += 50;
+
+  hmUI.createWidget(hmUI.widget.BUTTON, {
+    x: PAD_X,
+    y: y,
+    w: CONTENT_W,
+    h: 42,
+    radius: 14,
+    normal_color: CLR_CARD,
+    press_color: CLR_BORDER,
+    color: CLR_TEXT,
+    text_size: 15,
+    text: "表盘占用排行",
+    click_func: function () {
+      hmApp.gotoPage({ url: "page/watchfaces" });
+    }
+  });
+  y += 52;
 
   hmUI.createWidget(hmUI.widget.TEXT, {
     x: PAD_X,

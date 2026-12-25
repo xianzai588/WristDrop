@@ -90,7 +90,7 @@ def generate_icon_tga_palette(dest: Path) -> None:
 
 def process_app_json(dest: Path) -> None:
     app_json = json.loads((ROOT / "app.json").read_text(encoding="utf-8"))
-    app_json["app"]["version"] = {"code": 2, "name": "1.0.1"}
+    app_json["app"]["version"] = {"code": 5, "name": "1.1.0"}
     target = app_json["targets"]["band-7"]
     app_json["platforms"] = target["platforms"]
     app_json["designWidth"] = target["designWidth"]
@@ -103,7 +103,7 @@ def process_app_json(dest: Path) -> None:
         "zpm": "2.6.6",
         "zmake": "v1.9.2",
     }
-    dest.write_text(json.dumps(app_json, ensure_ascii=False, indent=2), encoding="utf-8")
+    dest.write_text(json.dumps(app_json, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
 
 
 def inject_and_check_js(src: Path, dest: Path, helper_code: str) -> None:
@@ -112,7 +112,7 @@ def inject_and_check_js(src: Path, dest: Path, helper_code: str) -> None:
         content = content.replace("// @inject utils/fs.js", helper_code)
     wrapped = "(() => {\n" + content + "\n})();\n"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(wrapped, encoding="utf-8")
+    dest.write_text(wrapped, encoding="utf-8", newline="\n")
 
     subprocess.run(["node", "--check", str(dest)], check=True)
 
@@ -129,7 +129,7 @@ def main() -> None:
 
     helper = (ROOT / "utils" / "fs.js").read_text(encoding="utf-8")
     inject_and_check_js(ROOT / "app.js", BUILD / "app.js", "")
-    for page_name in ("index.js", "scan.js", "apps.js"):
+    for page_name in ("index.js", "scan.js", "storage.js", "apps.js", "watchfaces.js"):
         inject_and_check_js(ROOT / "page" / page_name, BUILD / "page" / page_name, helper)
 
     with ZipFile(OUT_BIN, "w", ZIP_DEFLATED) as zf:

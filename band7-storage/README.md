@@ -3,8 +3,10 @@
 配套 **小米手环 7（Zepp OS 1.0）** 的轻量端侧小程序，用于在不恢复出厂设置、不动蓝牙配对和系统组件的前提下：
 
 1. **查看真实剩余空间**：调用 `hmSetting.getDiskInfo()` 显示总容量、真实剩余空间、表盘/小程序/系统/其他缓存占用。
-2. **安全扫描残留文件**：检查 `/storage/js_apps/*.del`、`/storage/js_watchfaces/*.del` 与孤立的 `/storage/js_apps/data/<ID>`（对应小程序目录已不存在时才判定为孤立数据）。默认只读展示，点击「清理全部残留 → 确认清理」后才执行删除，绝不碰系统目录或已安装小程序。
-3. **小程序占用排行**：读取 `/storage/js_apps/` 下各应用名称与总大小（程序 + 数据），按从大到小排序，方便回手机端「腕落」管理页卸载占用大的软件。
+2. **深度安全残留扫描**：覆盖 `/storage` 根目录、`/storage/js_apps`、`/storage/js_apps/data`、`/storage/js_watchfaces`、`/storage/js_watchfaces/data`、已安装小程序 `assets/temp_*.png` 预览图缓存，以及 `tmp`/`temp`/`log`/`logs`/`cache` 目录。仅对严格白名单项（`.del`/`.tmp`、已校验的孤立应用/表盘数据、无 `app.json`/`app.json.bak`/`app.js`/`app.bin` 的残缺安装壳、工具箱临时图缓存及日志/临时目录下明确 `.tmp`/`.del`/`.log` 文件）开放二次确认清理；系统缓存/日志其余项仅只读提示。
+3. **全盘 `/storage` 目录透视（只读）**：列出 `/storage` 根目录下所有子目录及体积排行，快速看清“其他/缓存”占用来源，点击 `js_apps` / `js_watchfaces` 可直达对应排行页。
+4. **小程序占用排行**：读取 `/storage/js_apps/` 下各应用名称（兼容 `app.json` 与 `app.json.bak`），拆开展示**本体大小**与**数据大小**，并支持对有本地数据的第三方小程序二次确认**仅清空数据/缓存**（不卸载本体）。
+5. **表盘占用排行（只读）**：读取 `/storage/js_watchfaces/` 下各第三方表盘的名称与体积排行，方便回手环表盘列表或手机端「腕落」删除大表盘。
 
 ## 构建
 
@@ -13,5 +15,3 @@ python band7-storage/build.py
 ```
 
 输出文件：`band7-storage/dist/wristdrop-storage.bin`（直接用腕落选择安装即可）。
-
-> 注：不同固件版本对 `hmFS.readdir` 跨目录访问权限可能不同；若某固件禁止跨目录读取，首页 `getDiskInfo()` 真实容量仍可正常显示，扫描与排行页会提示当前固件未开放权限。

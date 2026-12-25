@@ -1,7 +1,7 @@
 var __$$app$$__ = __$$hmAppManager$$__.currentApp;
 __$$app$$__.app = DeviceRuntimeCore.App({
   globalData: {
-    version: "1.0.1"
+    version: "1.1.0"
   },
   onCreate: function (options) {},
   onShow: function (options) {},
