@@ -53,6 +53,7 @@ data class ParsedPackage(
     val appAuthor: String? = null,
     val appVersion: String? = null,
     val iconBytes: ByteArray? = null,
+    val previewBytes: ByteArray? = null,
     val extractedInnerName: String? = null,
     val warnings: List<String> = emptyList()
 ) {
@@ -170,6 +171,7 @@ object PackageParser {
         var appJsonText: String? = null
         val binEntries = mutableListOf<Pair<String, ByteArray>>()
         val imageEntries = LinkedHashMap<String, ByteArray>()
+        var nestedDeviceZip: ByteArray? = null
         var hasDeviceAppDir = false
 
         try {
@@ -191,10 +193,14 @@ object PackageParser {
                                 lower.endsWith(".bin") -> {
                                     binEntries.add(normName to readEntryBytes(zis, MAX_PACKAGE_BYTES))
                                 }
-                                (lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")) &&
-                                    (lower.contains("icon") || lower.contains("preview") || lower.contains("cover")) -> {
-                                    val img = readEntryBytes(zis, 512 * 1024)
-                                    if (img.isNotEmpty()) imageEntries[normName] = img
+                                lower.endsWith("device.zip") -> {
+                                    nestedDeviceZip = readEntryBytes(zis, MAX_PACKAGE_BYTES)
+                                }
+                                isCandidateImagePath(lower) -> {
+                                    if (imageEntries.size < 40 || isPriorityImagePath(lower)) {
+                                        val img = readEntryBytes(zis, 1024 * 1024)
+                                        if (img.isNotEmpty()) imageEntries[normName] = img
+                                    }
                                 }
                             }
                             if (lower.contains("device-app") || lower.endsWith(".zpk")) {
@@ -210,8 +216,15 @@ object PackageParser {
             return Result.failure(IllegalArgumentException("安装包解析失败: ${e.message}"))
         }
 
+        // If this is a `.zab` / wrapper containing `device.zip`, inspect it for metadata & preview too
+        if (nestedDeviceZip != null) {
+            extractImagesAndMetaFromZip(nestedDeviceZip!!, imageEntries) { nestedJson ->
+                if (appJsonText == null) appJsonText = nestedJson
+            }
+        }
+
         val meta = appJsonText?.let { extractAppMetadata(it) }
-        val iconBytes = pickBestIcon(meta?.iconPath, imageEntries)
+        val (iconBytes, previewBytes) = pickIconAndPreview(meta?.iconPath, meta?.previewPath, imageEntries)
 
         // Case 1: Compiled Band 7 `.bin` (or zip with app.json)
         if (meta != null || isBinExt) {
@@ -241,7 +254,8 @@ object PackageParser {
                     appDescription = meta?.description,
                     appAuthor = meta?.author,
                     appVersion = meta?.appVersion,
-                    iconBytes = iconBytes
+                    iconBytes = iconBytes,
+                    previewBytes = previewBytes
                 )
             )
         }
@@ -257,6 +271,7 @@ object PackageParser {
                         fileName = fileName,
                         extractedInnerName = innerName,
                         iconBytes = innerParsed.iconBytes ?: iconBytes,
+                        previewBytes = innerParsed.previewBytes ?: previewBytes,
                         summary = "已自动提取 · ${innerParsed.summary}"
                     )
                 )
@@ -270,7 +285,8 @@ object PackageParser {
                     kind = PackageKind.UNKNOWN,
                     summary = "已自动提取内部安装包",
                     extractedInnerName = innerName,
-                    iconBytes = iconBytes
+                    iconBytes = iconBytes,
+                    previewBytes = previewBytes
                 )
             )
         }
@@ -292,7 +308,8 @@ object PackageParser {
                     detectedMode = InstallMode.ZEPPOS_APP,
                     kind = PackageKind.APP,
                     summary = "Zepp OS 应用包",
-                    iconBytes = iconBytes
+                    iconBytes = iconBytes,
+                    previewBytes = previewBytes
                 )
             )
         }
@@ -306,19 +323,114 @@ object PackageParser {
                 kind = PackageKind.UNKNOWN,
                 summary = "压缩包（未检测到清单信息）",
                 iconBytes = iconBytes,
+                previewBytes = previewBytes,
                 warnings = listOf("未在压缩包内找到 app.json 或 .bin，请确认是否为小米手环 7 安装包")
             )
         )
     }
 
-    private fun pickBestIcon(iconPath: String?, images: Map<String, ByteArray>): ByteArray? {
-        if (images.isEmpty()) return null
-        if (!iconPath.isNullOrBlank()) {
-            val fileName = iconPath.substringAfterLast('/').lowercase()
-            images.entries.firstOrNull { it.key.lowercase().endsWith(fileName) }?.let { return it.value }
+    private fun isCandidateImagePath(lower: String): Boolean {
+        return lower.endsWith(".png") ||
+            lower.endsWith(".jpg") ||
+            lower.endsWith(".jpeg") ||
+            lower.endsWith(".webp") ||
+            lower.endsWith(".tga")
+    }
+
+    private fun isPriorityImagePath(lower: String): Boolean {
+        return lower.contains("icon") ||
+            lower.contains("preview") ||
+            lower.contains("cover") ||
+            lower.contains("thumb") ||
+            lower.contains("bg") ||
+            lower.contains("background")
+    }
+
+    private fun extractImagesAndMetaFromZip(
+        nestedZip: ByteArray,
+        imageEntries: LinkedHashMap<String, ByteArray>,
+        onJsonFound: (String) -> Unit
+    ) {
+        runCatching {
+            ZipInputStream(ByteArrayInputStream(nestedZip)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (!entry.isDirectory) {
+                        val normName = entry.name.replace("\\", "/")
+                        val lower = normName.lowercase()
+                        if (!lower.contains("__macosx")) {
+                            when {
+                                lower.endsWith("app.json") ||
+                                    lower.endsWith("manifest.json") ||
+                                    lower.endsWith("watchface.json") -> {
+                                    onJsonFound(readEntryBytes(zis, 256 * 1024).toString(Charsets.UTF_8))
+                                }
+                                isCandidateImagePath(lower) -> {
+                                    if (imageEntries.size < 60 || isPriorityImagePath(lower)) {
+                                        val img = readEntryBytes(zis, 1024 * 1024)
+                                        if (img.isNotEmpty() && !imageEntries.containsKey(normName)) {
+                                            imageEntries[normName] = img
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
         }
-        return images.entries.firstOrNull { it.key.lowercase().contains("icon") }?.value
-            ?: images.values.firstOrNull()
+    }
+
+    /**
+     * Picks the best displayable icon and watchface/screen preview from ZIP image entries,
+     * decoding Zepp OS proprietary TGA images automatically when encountered.
+     */
+    private fun pickIconAndPreview(
+        iconPath: String?,
+        previewPath: String?,
+        images: Map<String, ByteArray>
+    ): Pair<ByteArray?, ByteArray?> {
+        if (images.isEmpty()) return null to null
+
+        val decoded = LinkedHashMap<String, ZeppImageDecoder.ImageInfo>()
+        for ((name, bytes) in images) {
+            ZeppImageDecoder.decodeToDisplayable(bytes)?.let { decoded[name] = it }
+        }
+        if (decoded.isEmpty()) return null to null
+
+        // 1) Best icon
+        val iconEntry = iconPath?.takeIf { it.isNotBlank() }?.let { raw ->
+            val target = raw.substringAfterLast('/').lowercase()
+            decoded.entries.firstOrNull { it.key.lowercase().endsWith(target) }
+        } ?: decoded.entries.firstOrNull { it.key.lowercase().contains("icon") }
+            ?: decoded.entries.firstOrNull { (_, info) ->
+                info.width in 32..256 && info.height in 32..256 &&
+                    kotlin.math.abs(info.width - info.height) <= info.width / 3
+            }
+
+        // 2) Best preview (prefer explicit preview/cover/thumb, then tall Band 7 background/screen, then largest)
+        val previewEntry = previewPath?.takeIf { it.isNotBlank() }?.let { raw ->
+            val target = raw.substringAfterLast('/').lowercase()
+            decoded.entries.firstOrNull { it.key.lowercase().endsWith(target) }
+        } ?: decoded.entries.firstOrNull { it.key.lowercase().contains("preview") }
+            ?: decoded.entries.firstOrNull { it.key.lowercase().contains("cover") }
+            ?: decoded.entries.firstOrNull { it.key.lowercase().contains("thumb") }
+            ?: decoded.entries.filter { (_, info) ->
+                // Band 7 full screen is 192x490 (aspect ~2.55)
+                info.height >= 240 && info.height > info.width * 1.35
+            }.maxByOrNull { (_, info) -> info.width * info.height }
+            ?: decoded.entries.firstOrNull {
+                val l = it.key.lowercase()
+                l.contains("bg") || l.contains("background")
+            }
+
+        val finalIcon = iconEntry?.value?.displayBytes
+        val finalPreview = previewEntry?.value?.displayBytes
+            ?: if (iconEntry == null) decoded.values.maxByOrNull { it.width * it.height }?.displayBytes else null
+
+        return finalIcon to finalPreview
     }
 
     private data class AppMeta(
@@ -328,7 +440,8 @@ object PackageParser {
         val author: String?,
         val appType: String?,
         val appVersion: String?,
-        val iconPath: String?
+        val iconPath: String?,
+        val previewPath: String?
     )
 
     private fun extractAppMetadata(jsonText: String): AppMeta? {
@@ -363,6 +476,8 @@ object PackageParser {
             val type = appObj.optString("appType").takeIf { it.isNotBlank() }
                 ?: appObj.optString("type").takeIf { it.isNotBlank() }
             val icon = appObj.optString("icon").takeIf { it.isNotBlank() }
+            val preview = appObj.optString("preview").takeIf { it.isNotBlank() }
+                ?: root.optString("preview").takeIf { it.isNotBlank() }
             val versionObj = appObj.optJSONObject("version")
             val version = versionObj?.optString("name")?.takeIf { it.isNotBlank() }
                 ?: appObj.optString("version").takeIf { it.isNotBlank() }
@@ -373,7 +488,8 @@ object PackageParser {
                 author = author,
                 appType = type,
                 appVersion = version,
-                iconPath = icon
+                iconPath = icon,
+                previewPath = preview
             )
         } catch (_: Exception) {
             null

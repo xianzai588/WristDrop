@@ -86,6 +86,7 @@ data class InstallerUiState(
     val installProgress: InstallProgress = InstallProgress(),
     val installedApps: List<InstalledApp> = emptyList(),
     val localAppRecords: List<LocalAppRecord> = emptyList(),
+    val currentWatchfaceIdHex: String? = null,
     val isLoadingApps: Boolean = false,
     val isUninstalling: Boolean = false,
     val appsStatusHint: String? = null,

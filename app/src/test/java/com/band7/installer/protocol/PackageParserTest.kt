@@ -62,6 +62,31 @@ class PackageParserTest {
     }
 
     @Test
+    fun `extracts tall preview from nested device zip and decodes Zepp TGA`() {
+        val tgaHeader = ByteArray(18).apply {
+            this[1] = 1; this[2] = 1
+            this[5] = 1; this[6] = 0; this[7] = 32
+            this[12] = 2; this[13] = 0; this[14] = 2; this[15] = 0; this[16] = 8
+        }
+        val tgaPalette = byteArrayOf(0x00, 0x00, 0xFF.toByte(), 0xFF.toByte())
+        val tgaPixels = byteArrayOf(0, 0, 0, 0)
+        val previewTga = tgaHeader + tgaPalette + tgaPixels
+
+        val appJson = """{"app":{"appId":555,"appName":"极简表盘","appType":"watchface","preview":"assets/preview.png"}}"""
+        val deviceZip = buildZip(
+            "app.json" to appJson.toByteArray(Charsets.UTF_8),
+            "assets/preview.png" to previewTga
+        )
+        val zab = buildZip("device.zip" to deviceZip)
+        val result = PackageParser.parse("minimal.zab", zab).getOrThrow()
+        assertEquals(PackageKind.WATCHFACE, result.kind)
+        assertEquals("极简表盘", result.appName)
+        assertNotNull(result.previewBytes)
+        assertEquals('B'.code.toByte(), result.previewBytes!![0])
+        assertEquals('M'.code.toByte(), result.previewBytes!![1])
+    }
+
+    @Test
     fun `rejects empty file`() {
         assertTrue(PackageParser.parse("empty.bin", ByteArray(0)).isFailure)
     }

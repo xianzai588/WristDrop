@@ -32,6 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +58,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.band7.installer.data.LocalAppRecord
 import com.band7.installer.model.AuthMode
@@ -65,6 +68,7 @@ import com.band7.installer.protocol.ByteUtils
 import com.band7.installer.protocol.InstalledApp
 import com.band7.installer.protocol.InstalledType
 import com.band7.installer.protocol.ZeppOsAppsProtocol
+import com.band7.installer.ui.components.Band7ScreenPreview
 import com.band7.installer.ui.theme.MonoFontFamily
 import com.band7.installer.ui.theme.SignalOrange
 import com.band7.installer.ui.theme.SignalOrangeDark
@@ -78,6 +82,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UninstallScreen(
     state: InstallerUiState,
@@ -130,11 +135,31 @@ fun UninstallScreen(
 
     detailApp?.let { app ->
         val title = app.customNote ?: app.displayName ?: if (app.type == InstalledType.WATCHFACE) "第三方表盘" else "第三方应用"
+        val detailPreviewBmp = remember(app.previewPath, app.iconPath) {
+            val target = app.previewPath ?: app.iconPath
+            if (target.isNullOrBlank()) null
+            else runCatching {
+                val f = File(target)
+                if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+            }.getOrNull()
+        }
         AlertDialog(
             onDismissRequest = { detailApp = null },
-            title = { Text(title) },
+            title = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (detailPreviewBmp != null) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Band7ScreenPreview(
+                                bitmap = detailPreviewBmp,
+                                contentDescription = title,
+                                width = if (detailPreviewBmp.height > detailPreviewBmp.width * 1.35f) 92.dp else 132.dp
+                            )
+                        }
+                    }
                     Text(
                         text = when {
                             app.isCurrentWatchface -> "使用中表盘"
@@ -283,6 +308,11 @@ fun UninstallScreen(
         )
     }
 
+    PullToRefreshBox(
+        isRefreshing = state.isLoadingApps,
+        onRefresh = { if (isReady) onRefreshApps() },
+        modifier = Modifier.fillMaxSize()
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -421,7 +451,7 @@ fun UninstallScreen(
                             badgeIsActive = item.isCurrentWatchface,
                             description = descLine,
                             isWatchface = isWf,
-                            iconPath = item.iconPath,
+                            iconPath = item.iconPath ?: item.previewPath,
                             canUninstall = isReady && !state.isUninstalling && !protectDelete,
                             canActivate = isReady && isWf && !item.isCurrentWatchface && state.authMode == AuthMode.AUTH_KEY,
                             onClick = { detailApp = item },
@@ -559,6 +589,7 @@ fun UninstallScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
     }
+    }
 }
 
 @Composable
@@ -626,7 +657,14 @@ private fun InventoryRowItem(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                     Surface(
                         shape = RoundedCornerShape(5.dp),
                         color = when {
@@ -635,16 +673,23 @@ private fun InventoryRowItem(
                             else -> MaterialTheme.colorScheme.surfaceVariant
                         }
                     ) {
-                        Text(
-                            text = badge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                badgeIsActive -> okGreen
-                                badgeIsWarning -> accent
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when {
+                                    badgeIsActive -> okGreen
+                                    badgeIsWarning -> accent
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                softWrap = false,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
                 Text(
@@ -704,10 +749,16 @@ private fun LocalRecordRow(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AppIconBox(iconPath = rec.iconPath, label = rec.name, isWatchface = isWf)
+        AppIconBox(iconPath = rec.iconPath ?: rec.previewPath, label = rec.name, isWatchface = isWf)
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(rec.name.ifBlank { rec.fileName.ifBlank { rec.appIdHex ?: "未命名" } }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(
+                text = rec.name.ifBlank { rec.fileName.ifBlank { rec.appIdHex ?: "未命名" } },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             val info = buildString {
                 rec.kindLabel?.let { append("$it · ") }
                 if (rec.installedAt > 0L) append(dateFmt.format(Date(rec.installedAt)))

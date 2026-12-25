@@ -52,10 +52,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import com.band7.installer.model.AuthMode
 import com.band7.installer.model.ConnectionState
 import com.band7.installer.ui.screens.BindScreen
@@ -72,6 +75,7 @@ import com.band7.installer.ui.theme.StatusGreenDark
 @Composable
 fun InstallerApp(
     viewModel: InstallerViewModel,
+    openInstallTrigger: StateFlow<Int>,
     onPickPackage: () -> Unit,
     onPickLogFile: () -> Unit,
     onRequestPermissions: () -> Unit,
@@ -80,13 +84,52 @@ fun InstallerApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val importedEntries by viewModel.importedEntries.collectAsStateWithLifecycle()
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val incomingFileCount by openInstallTrigger.collectAsStateWithLifecycle()
+    val haptics = LocalHapticFeedback.current
 
     var currentTab by rememberSaveable { mutableIntStateOf(0) }
+    var pendingReturnToInstall by rememberSaveable { mutableStateOf(false) }
+    var lastHandledIncoming by rememberSaveable { mutableIntStateOf(0) }
+    var prevConnectionState by remember { mutableStateOf(state.connectionState) }
+    var prevCompleted by remember { mutableStateOf(false) }
+    var prevError by remember { mutableStateOf<String?>(null) }
     var showLogSheet by remember { mutableStateOf(false) }
     var showZeppEmailDialog by remember { mutableStateOf(false) }
     var zeppEmail by remember { mutableStateOf("") }
     var zeppPassword by remember { mutableStateOf("") }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Jump straight to Install preview when opened via external "Open with" / Share intent
+    LaunchedEffect(incomingFileCount) {
+        if (incomingFileCount > lastHandledIncoming) {
+            lastHandledIncoming = incomingFileCount
+            currentTab = 1
+        }
+    }
+
+    // Subtle haptics + auto-return to Install tab when user came from a loaded package
+    LaunchedEffect(state.connectionState) {
+        if (prevConnectionState != ConnectionState.READY && state.connectionState == ConnectionState.READY) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            if (pendingReturnToInstall && state.selectedPackage != null) {
+                pendingReturnToInstall = false
+                currentTab = 1
+            }
+        }
+        prevConnectionState = state.connectionState
+    }
+
+    LaunchedEffect(state.installProgress.isCompleted, state.installProgress.errorText) {
+        val nowDone = state.installProgress.isCompleted
+        val nowErr = state.installProgress.errorText
+        if (nowDone && !prevCompleted) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        } else if (nowErr != null && nowErr != prevError) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        prevCompleted = nowDone
+        prevError = nowErr
+    }
 
     LaunchedEffect(toast) {
         if (toast != null) {
@@ -249,7 +292,7 @@ fun InstallerApp(
                 title = {
                     Text(
                         text = when (currentTab) {
-                            0 -> "米环7工具箱"
+                            0 -> "腕落"
                             1 -> "安装"
                             else -> "管理"
                         },
@@ -365,11 +408,22 @@ fun InstallerApp(
                     onRequestPermissions = onRequestPermissions,
                     onOpenXiaomiLogin = onOpenXiaomiLogin,
                     onOpenZeppEmailLogin = { showZeppEmailDialog = true },
-                    onStartScan = viewModel::startScan,
+                    onStartScan = {
+                        if (state.missingPermissions) {
+                            viewModel.requestScanOrRemember()
+                            onRequestPermissions()
+                        } else {
+                            viewModel.startScan()
+                        }
+                    },
                     onStopScan = viewModel::stopScan,
                     onSaveAndBind = viewModel::saveAndBindDevice,
                     onUnbindLocal = viewModel::unbindLocalDevice,
-                    onConnectDevice = viewModel::connectDevice,
+                    onConnectDevice = { dev ->
+                        if (!viewModel.requestConnectOrRemember(dev)) {
+                            onRequestPermissions()
+                        }
+                    },
                     onReAuth = viewModel::reAuthenticate,
                     onDisconnect = viewModel::disconnect,
                     onHighMtuChange = viewModel::setHighMtuEnabled,
@@ -388,7 +442,12 @@ fun InstallerApp(
                     onSelectMode = viewModel::selectMode,
                     onStartInstall = viewModel::startInstall,
                     onCancelInstall = viewModel::cancelInstall,
-                    onGoToBindTab = { currentTab = 0 },
+                    onGoToBindTab = {
+                        if (state.selectedPackage != null) {
+                            pendingReturnToInstall = true
+                        }
+                        currentTab = 0
+                    },
                     onGoToUninstallTab = { currentTab = 2 }
                 )
 

@@ -1,6 +1,6 @@
 <p>
-  <img src="docs/icon.png" width="72" height="72" align="left" alt="MiBand7Box" />
-  <strong>MiBand7Box（米环7工具箱）</strong><br />
+  <img src="docs/icon.png" width="72" height="72" align="left" alt="腕落 WristDrop" />
+  <strong>腕落（WristDrop）</strong><br />
   小米手环 7 的 Android 蓝牙直装工具。复用官方 App 现有连接，不抢密钥、不掉小爱同学。<br />
   <a href="https://github.com/xianzai588/MiBand7Box/releases/latest">下载 APK</a> · <a href="README_EN.md">English</a> · <a href="https://github.com/xianzai588/MiBand7Box/issues">反馈问题</a>
 </p>
@@ -19,8 +19,8 @@
 ## 怎么用
 
 1. 保持「小米运动健康」或「Zepp Life」在后台连着小米手环 7。
-2. 打开 **米环7工具箱**，点「搜索并连接」（或直接点已配对的手环 7）。
-3. 切到「安装」选 `.bin` / `.zip` / `.zab` 文件写入手环。
+2. 打开 **腕落**，点「搜索并连接」（或直接点已配对的手环 7）。
+3. 切到「安装」选 `.bin` / `.zip` / `.zab` 文件预览并写入；也可以在浏览器、微信或文件管理器里直接用「腕落」打开安装包。
 
 平时不需要登录账号，也不需要提取 AuthKey。极少数没装官方 App 的场景，可以在「连接设置」里打开独立连接开关。
 
@@ -30,10 +30,16 @@
 
 本项目默认先发 `0xD2` 探测现有会话（失败隔 `400ms` 重试一次），检测到已认证就直接复用；`0017` 通知只对本 App 当前请求的端点回 ACK，断开时不关远端 CCCD。扫描列表也只保留手环 7 相关特征，避免旁边一堆耳机和手表。
 
+## 预览与管理
+
+- 选完 `.bin` / `.zip` / `.zab` 后自动解析内嵌图片（支持标准 PNG/JPG/WebP 与 Zepp OS 私有 TGA 格式，含 `device.zip` 嵌套包），在手环 7 胶囊屏框内点击放大预览。
+- 安装后自动缓存缩略图与预览图，方便在「管理」页辨认（支持下拉刷新）；更早通过其他途径装的旧软件可手动标注类型和备注。
+- 独立连接模式下支持通过 `0x0023` 查询当前正在使用的表盘（共存模式为避免覆盖官方会话会跳过该加密接口）。
+
 ## 支持范围与已知限制
 
 - 仅支持 **小米手环 7 标准版与 NFC 版**（`260` / `M2130B1` 国行 NFC、`261` 海外 NFC、`262` / `M2129B1` 国行标准、`263` 海外标准）。不支持手环 7 Pro 及 8 / 9 / 10。
-- 手环蓝牙协议本身不返回旧软件的原名，尤其是替换法安装的第三方表盘/小程序，ID 仍是官方底包 ID。本 App 装过的会自动记录名称和图标；更早装的可以在「管理」页手动标注类型和备注。
+- 手环蓝牙协议本身不返回旧软件的原名和图片，尤其是替换法安装的第三方表盘/小程序，ID 仍是官方底包 ID。
 - 固件包（`0xFD`）有变砖风险，刷前务必确认型号和电量。
 - 无自建后端，不上传任何数据。
 
@@ -51,6 +57,7 @@ gradle testDebugUnitTest assembleDebug
 
 - [Suiteki](https://github.com/sky130/Suiteki) — 会话探测与安装协议参考
 - [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) — Huami 2021 / Zepp OS 协议资料
+- [zmake](https://github.com/melianmiko/zmake) — Zepp OS TGA 图片格式参考
 - [米坛社区](https://www.bandbbs.cn/resources/categories/90/) — 手环 7 中文玩家社区
 - 字体使用 SIL OFL 开源的 [Inter](https://rsms.me/inter/) 与 [JetBrains Mono](https://www.jetbrains.com/lp/mono/)
 

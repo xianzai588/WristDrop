@@ -101,7 +101,8 @@ object Band7SystemApps {
         val kindLabel: String? = null,
         val fileName: String? = null,
         val sizeBytes: Int = 0,
-        val iconPath: String? = null
+        val iconPath: String? = null,
+        val previewPath: String? = null
     )
 
     fun mergeAppLists(
@@ -202,6 +203,7 @@ object Band7SystemApps {
                 fileName = local?.fileName ?: app.fileName,
                 sizeBytes = if (local != null && local.sizeBytes > 0) local.sizeBytes else app.sizeBytes,
                 iconPath = local?.iconPath ?: app.iconPath,
+                previewPath = local?.previewPath ?: app.previewPath,
                 installedAt = local?.installedAt ?: app.installedAt,
                 displayName = app.displayName ?: nameFor(hex) ?: WatchfaceProtocol.builtInNameFor(hex),
                 isSystemApp = isSys

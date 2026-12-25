@@ -17,6 +17,7 @@ data class LocalAppRecord(
     val sizeBytes: Int = 0,
     val modeByte: Int = 0x08,
     val iconPath: String? = null,
+    val previewPath: String? = null,
     val installedAt: Long = System.currentTimeMillis()
 )
 
@@ -59,6 +60,7 @@ class AppRegistryStore(private val context: Context) {
                             sizeBytes = o.optInt("sizeBytes", 0),
                             modeByte = o.optInt("modeByte", 0x08),
                             iconPath = o.optString("iconPath", "").takeIf { it.isNotBlank() },
+                            previewPath = o.optString("previewPath", "").takeIf { it.isNotBlank() },
                             installedAt = o.optLong("installedAt", 0L)
                         )
                     )
@@ -156,6 +158,7 @@ class AppRegistryStore(private val context: Context) {
                     put("sizeBytes", r.sizeBytes)
                     put("modeByte", r.modeByte)
                     put("iconPath", r.iconPath ?: "")
+                    put("previewPath", r.previewPath ?: "")
                     put("installedAt", r.installedAt)
                 }
             )

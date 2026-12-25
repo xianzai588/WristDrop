@@ -69,6 +69,7 @@ import com.band7.installer.model.InstallerUiState
 import com.band7.installer.protocol.ByteUtils
 import com.band7.installer.protocol.InstallMode
 import com.band7.installer.protocol.PackageKind
+import com.band7.installer.ui.components.Band7ScreenPreview
 import com.band7.installer.ui.theme.MonoFontFamily
 import com.band7.installer.ui.theme.SignalOrange
 import com.band7.installer.ui.theme.SignalOrangeDark
@@ -97,15 +98,44 @@ fun InstallScreen(
 
     var showDangerConfirm by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var showPreviewZoom by remember { mutableStateOf(false) }
 
     val isReady = state.connectionState == ConnectionState.READY
     val isInstalling = state.installProgress.isActive || state.connectionState == ConnectionState.INSTALLING
     val pkg = state.selectedPackage
 
-    val previewBitmap = remember(pkg?.iconBytes) {
+    val iconBitmap = remember(pkg?.iconBytes) {
         pkg?.iconBytes?.let { bytes ->
             runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
         }
+    }
+    val previewBitmap = remember(pkg?.previewBytes) {
+        pkg?.previewBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    val zoomBitmap = previewBitmap ?: iconBitmap
+
+    if (showPreviewZoom && zoomBitmap != null && pkg != null) {
+        AlertDialog(
+            onDismissRequest = { showPreviewZoom = false },
+            title = { Text(pkg.displayTitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Band7ScreenPreview(
+                        bitmap = zoomBitmap,
+                        contentDescription = pkg.displayTitle,
+                        width = 168.dp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPreviewZoom = false }) { Text("关闭") }
+            }
+        )
     }
 
     if (showDangerConfirm) {
@@ -174,15 +204,38 @@ fun InstallScreen(
                     modifier = Modifier.padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    if (previewBitmap != null) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Band7ScreenPreview(
+                                bitmap = previewBitmap,
+                                contentDescription = pkg.displayTitle,
+                                width = if (previewBitmap.height > previewBitmap.width * 1.35f) 96.dp else 168.dp,
+                                onClick = { showPreviewZoom = true }
+                            )
+                            Text(
+                                text = "点击放大预览",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.size(56.dp)
+                            modifier = Modifier
+                                .size(56.dp)
+                                .let { m -> if (zoomBitmap != null) m.clickable { showPreviewZoom = true } else m }
                         ) {
-                            if (previewBitmap != null) {
+                            val headerBmp = iconBitmap ?: previewBitmap
+                            if (headerBmp != null) {
                                 Image(
-                                    bitmap = previewBitmap,
+                                    bitmap = headerBmp,
                                     contentDescription = pkg.displayTitle,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp))
@@ -234,6 +287,9 @@ fun InstallScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         MetaRow("文件", pkg.fileName, mono = true)
+                        if (iconBitmap == null && previewBitmap == null) {
+                            MetaRow("预览", "此包未内嵌可解析预览图", mono = false)
+                        }
                         pkg.appAuthor?.let { MetaRow("作者", it, mono = false) }
                         pkg.appId?.let { id ->
                             val hex = id.toLongOrNull()?.let { " (0x${String.format("%08X", it.toInt())})" }.orEmpty()
@@ -332,6 +388,11 @@ fun InstallScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TextButton(onClick = onGoToUninstallTab) { Text("去管理页查看") }
                             TextButton(onClick = onClearPackage) { Text("继续安装", color = accent) }
+                        }
+                    } else if (prog.errorText != null && pkg != null && isReady) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TextButton(onClick = onStartInstall) { Text("重试", color = accent) }
+                            TextButton(onClick = onClearPackage) { Text("换文件") }
                         }
                     }
                 }

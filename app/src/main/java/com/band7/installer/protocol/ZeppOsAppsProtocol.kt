@@ -28,6 +28,7 @@ data class InstalledApp(
     val fileName: String? = null,
     val sizeBytes: Int = 0,
     val iconPath: String? = null,
+    val previewPath: String? = null,
     val installedAt: Long? = null,
     val isSystemApp: Boolean = false
 )

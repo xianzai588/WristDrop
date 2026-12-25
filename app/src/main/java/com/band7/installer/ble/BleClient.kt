@@ -764,6 +764,24 @@ class BleClient(
         val displayItemsQuerySucceeded: Boolean
     )
 
+    suspend fun queryCurrentWatchface(): String? {
+        if (!isAuthenticated || gatt == null || currentAuthMode != AuthMode.AUTH_KEY) return null
+        return runCatching {
+            ensureAuthNotifyEnabled()
+            val curWfD = CompletableDeferred<String?>()
+            currentWatchfaceDeferred = curWfD
+            onLog(LogLevel.TX, "WF", "查询当前使用表盘 (0x0023)")
+            sendChunked(
+                HuamiConstants.ENDPOINT_WATCHFACES,
+                WatchfaceProtocol.buildGetCurrentWatchface(),
+                encrypt = true
+            )
+            withTimeoutOrNull(3_000) { curWfD.await() }
+        }.getOrNull().also {
+            currentWatchfaceDeferred = null
+        }
+    }
+
     suspend fun requestInstalledApps(): Result<BandInventory> {
         if (!isAuthenticated || gatt == null) {
             return Result.failure(IllegalStateException("请先在「绑定」页连接并认证手环"))

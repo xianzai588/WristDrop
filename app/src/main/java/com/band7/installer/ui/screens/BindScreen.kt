@@ -1,6 +1,8 @@
 package com.band7.installer.ui.screens
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -54,7 +56,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,7 +68,9 @@ import com.band7.installer.model.ConnectionState
 import com.band7.installer.model.InstallerUiState
 import com.band7.installer.model.SavedDevice
 import com.band7.installer.protocol.ExtractedAuthEntry
+import com.band7.installer.protocol.WatchfaceProtocol
 import com.band7.installer.ui.components.Band7CapsuleIcon
+import com.band7.installer.ui.components.Band7ScreenPreview
 import com.band7.installer.ui.theme.MonoFontFamily
 import com.band7.installer.ui.theme.SignalOrange
 import com.band7.installer.ui.theme.SignalOrangeDark
@@ -368,34 +374,6 @@ fun BindScreen(
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        if (state.missingPermissions) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "需要蓝牙权限才能连接手环",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Button(
-                        onClick = onRequestPermissions,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                    ) {
-                        Text("授权", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-
         // Open editorial hardware hero — real Xiaomi Smart Band 7 studio render
         Column(
             modifier = Modifier
@@ -448,6 +426,55 @@ fun BindScreen(
             }
 
             if (isReady) {
+                val activeWfHex = state.currentWatchfaceIdHex?.uppercase()
+                val activeWfRecord = remember(activeWfHex, state.localAppRecords) {
+                    if (activeWfHex == null) null
+                    else state.localAppRecords.firstOrNull { it.appIdHex.equals(activeWfHex, ignoreCase = true) }
+                }
+                val activeWfBmp = remember(activeWfRecord?.previewPath, activeWfRecord?.iconPath) {
+                    val path = activeWfRecord?.previewPath ?: activeWfRecord?.iconPath
+                    if (path.isNullOrBlank()) null
+                    else runCatching {
+                        val f = java.io.File(path)
+                        if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
+                    }.getOrNull()
+                }
+                if (activeWfHex != null) {
+                    val wfTitle = activeWfRecord?.name?.takeIf { it.isNotBlank() }
+                        ?: WatchfaceProtocol.builtInNameFor(activeWfHex)
+                        ?: "表盘 0x$activeWfHex"
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (activeWfBmp != null) {
+                                Band7ScreenPreview(
+                                    bitmap = activeWfBmp,
+                                    contentDescription = wfTitle,
+                                    width = 28.dp
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Outlined.Watch,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("当前表盘", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(wfTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+
                 // Clean hairline stat strip (no rainbow boxes!)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -524,6 +551,7 @@ fun BindScreen(
                             primaryBonded != null -> onConnectDevice(
                                 SavedDevice(name = primaryBonded.name, mac = primaryBonded.mac, authKey = "")
                             )
+                            state.missingPermissions -> onStartScan()
                             else -> {
                                 showScanSheet = true
                                 onStartScan()
@@ -659,7 +687,7 @@ fun BindScreen(
                 title = "扫描附近设备",
                 subtitle = "仅显示小米手环 7",
                 onClick = {
-                    showScanSheet = true
+                    if (!state.missingPermissions) showScanSheet = true
                     onStartScan()
                 }
             )

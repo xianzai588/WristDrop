@@ -82,6 +82,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var scanJob: Job? = null
     private var installJob: Job? = null
+    private var pendingDeviceConnectAfterPermission: SavedDevice? = null
+    private var pendingScanAfterPermission: Boolean = false
     private var lastRawAppsA0: List<InstalledApp> = emptyList()
     private var lastRawItems26: List<InstalledApp> = emptyList()
     private var lastWatchfaceIds: Set<String> = emptySet()
@@ -113,7 +115,37 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
         if (granted) {
             refreshBondedDevices()
             addLog(LogLevel.INFO, "PERM", "蓝牙权限已授予")
+            val pendingDevice = pendingDeviceConnectAfterPermission
+            val pendingScan = pendingScanAfterPermission
+            pendingDeviceConnectAfterPermission = null
+            pendingScanAfterPermission = false
+            when {
+                pendingDevice != null -> connectDevice(pendingDevice)
+                pendingScan -> startScan()
+            }
+        } else {
+            pendingDeviceConnectAfterPermission = null
+            pendingScanAfterPermission = false
         }
+    }
+
+    fun requestScanOrRemember() {
+        if (!BlePermissions.hasAllPermissions(getApplication())) {
+            pendingScanAfterPermission = true
+            pendingDeviceConnectAfterPermission = null
+            return
+        }
+        startScan()
+    }
+
+    fun requestConnectOrRemember(device: SavedDevice): Boolean {
+        if (!BlePermissions.hasAllPermissions(getApplication())) {
+            pendingDeviceConnectAfterPermission = device
+            pendingScanAfterPermission = false
+            return false
+        }
+        connectDevice(device)
+        return true
     }
 
     fun refreshBondedDevices() {
@@ -321,6 +353,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 activeDevice = device,
                 savedDevices = updatedList,
                 installedApps = emptyList(),
+                currentWatchfaceIdHex = null,
                 appsStatusHint = null,
                 installProgress = InstallProgress()
             )
@@ -339,6 +372,15 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     "已连接，不影响官方 App 设置和小爱"
                 }
                 showToast(tip)
+                // Only query encrypted 0x0023 active watchface in standalone mode (never in coexist mode)
+                if (authMode == AuthMode.AUTH_KEY) {
+                    viewModelScope.launch {
+                        bleClient.queryCurrentWatchface()?.let { wfId ->
+                            lastCurrentWatchfaceId = wfId
+                            _uiState.update { it.copy(currentWatchfaceIdHex = wfId) }
+                        }
+                    }
+                }
             }.onFailure { err ->
                 _uiState.update { it.copy(authMode = AuthMode.NONE) }
                 showToast(err.message ?: "连接失败")
@@ -371,6 +413,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                 authMode = AuthMode.NONE,
                 installProgress = InstallProgress(),
                 installedApps = emptyList(),
+                currentWatchfaceIdHex = null,
                 appsStatusHint = null
             )
         }
@@ -519,6 +562,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     val iconPath = pkg.iconBytes?.let {
                         appRegistry.saveIcon(normalizedAppId ?: recordId, it)
                     }
+                    val previewPath = pkg.previewBytes?.let {
+                        appRegistry.saveIcon("${normalizedAppId ?: recordId}_preview", it)
+                    }
                     val record = LocalAppRecord(
                         id = recordId,
                         name = pkg.displayTitle,
@@ -531,6 +577,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                         sizeBytes = pkg.sizeBytes,
                         modeByte = mode.modeByte.toInt() and 0xFF,
                         iconPath = iconPath,
+                        previewPath = previewPath,
                         installedAt = System.currentTimeMillis()
                     )
                     val records = appRegistry.addRecord(record)
@@ -610,6 +657,9 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     lastCurrentWatchfaceId = inv.currentWatchfaceId
                     lastWatchfaceQuerySucceeded = inv.watchfaceQuerySucceeded
                     lastDisplayItemsQuerySucceeded = inv.displayItemsQuerySucceeded
+                    if (inv.currentWatchfaceId != null) {
+                        _uiState.update { it.copy(currentWatchfaceIdHex = inv.currentWatchfaceId) }
+                    }
                     rebuildMergedApps()
                     val merged = _uiState.value.installedApps
                     val appCount = merged.count { it.type == InstalledType.APP }
@@ -641,6 +691,7 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
             bleClient.setActiveWatchface(watchfaceIdInt)
                 .onSuccess {
                     lastCurrentWatchfaceId = watchfaceIdHex
+                    _uiState.update { it.copy(currentWatchfaceIdHex = watchfaceIdHex) }
                     rebuildMergedApps()
                     showToast("已切换表盘为「$label」")
                 }
@@ -662,7 +713,8 @@ class InstallerViewModel(application: Application) : AndroidViewModel(applicatio
                     kindLabel = it.kindLabel,
                     fileName = it.fileName,
                     sizeBytes = it.sizeBytes,
-                    iconPath = it.iconPath
+                    iconPath = it.iconPath,
+                    previewPath = it.previewPath
                 )
             }
         val merged = Band7SystemApps.mergeAppLists(
