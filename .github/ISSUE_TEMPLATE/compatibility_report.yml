@@ -1,0 +1,46 @@
+name: "机型兼容性汇报 / Compatibility Report"
+description: "分享你的手机 + 手环固件实测结果，帮助其他玩家避坑 / Share your tested device combo"
+title: "[Compat] "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提交你的真机实测结果（成功或失败都非常有价值），我们会汇总到 README 兼容列表中！
+        Share your real-world test result (working or not) — we aggregate these into the compatibility table.
+  - type: dropdown
+    id: status
+    attributes:
+      label: 实测结果 / Result
+      options:
+        - "完美共存（小爱同学与官方设置正常）/ Works & coexists cleanly"
+        - "可安装但需重启官方 App / Works with minor caveat"
+        - "需要独立直连（AuthKey）/ Standalone mode only"
+        - "无法连接或安装失败 / Failed"
+    validations:
+      required: true
+  - type: input
+    id: device_info
+    attributes:
+      label: 手机型号与系统 / Phone & OS
+      placeholder: "e.g. Xiaomi 14 / HyperOS 2.0 / Android 15"
+    validations:
+      required: true
+  - type: input
+    id: band_info
+    attributes:
+      label: 手环型号与固件 / Band 7 Variant & Firmware
+      placeholder: "e.g. Band 7 NFC CN (M2130B1) / v2.x.x"
+    validations:
+      required: true
+  - type: input
+    id: official_app
+    attributes:
+      label: 官方 App 与版本 / Official App & Version
+      placeholder: "e.g. Mi Fitness 3.x / Zepp Life 6.x"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 备注（测试了哪些 .bin / .zab / 卸载功能）/ Notes

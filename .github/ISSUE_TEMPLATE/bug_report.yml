@@ -1,0 +1,58 @@
+name: "Bug 反馈 / Bug Report"
+description: "反馈连接、扫描、安装、卸载或界面问题 / Report a bug"
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量补充机型与固件信息，方便快速定位问题。
+        Thanks for reporting! Sharing your band variant and firmware version helps us fix issues faster.
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述 / Description
+      placeholder: 发生了什么？预期行为是什么？ / What happened vs what did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: band_model
+    attributes:
+      label: 手环型号 / Band 7 Variant
+      options:
+        - "Xiaomi Smart Band 7 NFC (CN / M2130B1 / source 260)"
+        - "Xiaomi Smart Band 7 NFC (Global / source 261)"
+        - "Xiaomi Smart Band 7 Standard (CN / M2129B1 / source 262)"
+        - "Xiaomi Smart Band 7 Standard (Global / source 263)"
+        - "不确定 / Not sure"
+    validations:
+      required: true
+  - type: dropdown
+    id: companion_app
+    attributes:
+      label: 官方伴侣 App / Official Companion App
+      options:
+        - "小米运动健康 / Mi Fitness"
+        - "Zepp Life"
+        - "未安装官方 App（独立直连）/ None (Standalone)"
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: 环境版本 / Versions
+      placeholder: "App v1.1.0 | Firmware v2.x | Android 15 (HyperOS / One UI / Pixel)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: 应用内日志或截图（可选）/ In-app logs or screenshots (optional)
+      description: 注意先移除你的 MAC 地址、AuthKey 等隐私信息 / Please redact MAC address or AuthKey before posting.

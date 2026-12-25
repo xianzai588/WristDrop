@@ -4,13 +4,44 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
     <group
         android:pivotX="54"
         android:pivotY="54"
-        android:scaleX="0.82"
-        android:scaleY="0.82">
+        android:scaleX="0.80"
+        android:scaleY="0.80">
+
+        <!-- Pill band outline -->
         <path
-            android:fillColor="#000000"
-            android:pathData="M37.5,39.5 C37.5,30.4 44.9,23 54,23 C63.1,23 70.5,30.4 70.5,39.5 L70.5,68.5 C70.5,77.6 63.1,85 54,85 C44.9,85 37.5,77.6 37.5,68.5 Z" />
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="4.2"
+            android:pathData="M36,41.5 C36,31.6 44,23.5 54,23.5 C64,23.5 72,31.6 72,41.5 L72,66.5 C72,76.4 64,84.5 54,84.5 C44,84.5 36,76.4 36,66.5 Z" />
+
+        <!-- Minimal strap hints -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round"
+            android:pathData="M45,23 L45,15 M63,23 L63,15 M45,85 L45,93 M63,85 L63,93" />
+
+        <!-- Bold geometric "7" -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="5.0"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M46,41 L62,41 L51,63" />
+
+        <!-- Minimal install arrow below -->
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="3.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M54,67 L54,75 M49.5,71.5 L54,76 L58.5,71.5" />
     </group>
 </vector>

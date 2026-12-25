@@ -13,9 +13,22 @@
                 android:endX="108"
                 android:endY="108"
                 android:type="linear">
-                <item android:color="#FFFFFF" android:offset="0.0" />
-                <item android:color="#F1F5FF" android:offset="0.55" />
-                <item android:color="#E2ECFF" android:offset="1.0" />
+                <item android:color="#0A1224" android:offset="0.0" />
+                <item android:color="#111F3D" android:offset="0.55" />
+                <item android:color="#172A4F" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Subtle electric blue ambient glow behind Band 7 silhouette -->
+    <path android:pathData="M54,51m-36,0a36,36 0,1 1,72 0a36,36 0,1 1,-72 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="51"
+                android:gradientRadius="36"
+                android:type="radial">
+                <item android:color="#4D2563EB" android:offset="0.0" />
+                <item android:color="#002563EB" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

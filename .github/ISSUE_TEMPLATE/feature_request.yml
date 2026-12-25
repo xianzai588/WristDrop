@@ -1,0 +1,21 @@
+name: "功能建议 / Feature Request"
+description: "提出新功能或体验改进建议 / Suggest a feature or improvement"
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么场景 / Problem or use case
+      placeholder: 描述你在使用小米手环 7 时的痛点或需求 / Describe the scenario or pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案 / Proposed solution
+      placeholder: 你希望 MiBand7Box 怎么实现？
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息（可选）/ Additional context (optional)
